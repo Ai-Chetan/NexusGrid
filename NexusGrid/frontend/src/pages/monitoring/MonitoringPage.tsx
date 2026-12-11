@@ -101,14 +101,14 @@ export default function MonitoringPage() {
   const { data, isLoading, isError, refetch } = useQuery<{ systems: SystemInfo[] }>({
     queryKey: ['monitoring'],
     queryFn: () => monitoringApi.latest().then(r => r.data),
-    refetchInterval: 5_000, // auto-refresh every 5s for real-time live data
+    refetchInterval: 15_000, // auto-refresh every 15s for near-live data
   });
 
   const { data: knownSystems = [] } = useQuery<SimpleSystem[]>({
     queryKey: ['systems-list'],
     queryFn: () => layoutApi.getSystems().then(r => r.data as SimpleSystem[]),
-    staleTime: 5_000,
-    refetchInterval: 5_000,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
   });
 
   const rawSystems = data?.systems ?? [];

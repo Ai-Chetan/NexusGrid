@@ -44,7 +44,16 @@ class Command(BaseCommand):
                 )
             )
         else:
-            count, _ = queryset.delete()
+            # Batched deletes avoid one long lock on a large table.
+            count = 0
+            while True:
+                batch_ids = list(queryset.values_list('pk', flat=True)[:1000])
+                if not batch_ids:
+                    break
+                deleted, _ = SystemInfo.objects.filter(pk__in=batch_ids).delete()
+                count += deleted
+                if deleted < 1000:
+                    break
             self.stdout.write(
                 self.style.SUCCESS(
                     f'Deleted {count} SystemInfo record(s) older than '

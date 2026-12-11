@@ -32,7 +32,6 @@ def log_event(message):
 DEFAULT_BASE_URL = os.getenv("NEXUSGRID_BASE_URL", "https://nexusgrid.onrender.com").strip().rstrip("/")
 API_URL = os.getenv("NEXUSGRID_INGEST_URL", f"{DEFAULT_BASE_URL}/api/ingest/").strip()
 
-
 CREATE_NO_WINDOW = 0x08000000 if platform.system() == "Windows" else 0
 
 
@@ -278,7 +277,7 @@ def get_system_info():
 
 def send_data_to_api(system_info):
     try:
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "X-Agent-Token": AGENT_TOKEN}
         response = requests.post(API_URL, json=system_info, headers=headers, timeout=10)
         gpu_str = "Active" if system_info.get("gpu_available") else "None"
         cpu_val = system_info.get("cpu_usage", 0)
@@ -297,7 +296,7 @@ def send_offline_signal():
     try:
         url = f"{DEFAULT_BASE_URL}/api/offline/"
         hostname = socket.gethostname()
-        requests.post(url, json={"hostname": hostname}, timeout=3)
+        requests.post(url, json={"hostname": hostname}, headers={"X-Agent-Token": AGENT_TOKEN}, timeout=3)
         log_event(f"[INFO] Sent shutdown offline signal to {url} for host {hostname}")
     except Exception as e:
         log_event(f"[ERROR] Error sending offline signal to {DEFAULT_BASE_URL}: {e}")
@@ -514,15 +513,16 @@ def _get_daily_uptime():
         return None, None, None, None
 
 if __name__ == "__main__":
+    _bootstrap_agent()
     run_once = "--once" in sys.argv
     while True:
         try:
-            boot_time_unix, uptime_secs = _uptime_tick()
             system_info = get_system_info()
             if system_info:
-                # Override the old psutil-based uptime with counter-based values
+                # Real OS boot time (server recomputes daily totals from snapshots).
+                boot_time_unix = psutil.boot_time()
                 system_info["boot_time"] = boot_time_unix
-                system_info["uptime_seconds"] = uptime_secs
+                system_info["uptime_seconds"] = max(0.0, time.time() - boot_time_unix)
                 
                 # Add daily uptime fields
                 cur_up_sec, today_up_sec, today_up_fmt, today_date = _get_daily_uptime()
@@ -534,7 +534,7 @@ if __name__ == "__main__":
                     
                 send_data_to_api(system_info)
         except Exception as e:
-            pass
+            log_event(f"[ERROR] Agent loop iteration failed: {e}")
         if run_once:
             break
         time.sleep(SLEEP_INTERVAL)

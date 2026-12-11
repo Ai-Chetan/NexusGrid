@@ -50,17 +50,21 @@ env/
 # Environment variables
 .env
 .env.*
+!.env.example
 
 # Node.js (if using with frontend tools)
 node_modules/
 
 # Frontend build output
 frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
 
 # Vercel deployment
 .vercel
 
 # Installer logs
+nexusgrid_config.bat
 pip-log.txt
 pip-delete-this-directory.txt
 
@@ -100,3 +104,5 @@ docs
 agent.log
 uptime_state.json
 **/daily_uptime.json
+# Stale tracked archive
+frontend/frontend.zip

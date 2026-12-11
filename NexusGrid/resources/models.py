@@ -30,3 +30,15 @@ class ResourceRequest(models.Model):
 
     def __str__(self):
         return f"Resource {self.resource_id} - {self.system_name}"
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1),
+                name='resource_quantity_min_1',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(cost__isnull=True) | models.Q(cost__gte=0),
+                name='resource_cost_non_negative',
+            ),
+        ]

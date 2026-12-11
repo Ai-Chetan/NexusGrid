@@ -1,0 +1,53 @@
+# Render blueprint for NexusGrid.
+# Web service + scheduled lifecycle jobs (AUD-DOS-003). Secrets are provided
+# via the Render dashboard / env vars — never commit values here.
+services:
+  - type: web
+    name: nexusgrid
+    runtime: python
+    rootDir: NexusGrid
+    buildCommand: ./build.sh
+    startCommand: gunicorn NexusGrid.wsgi --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.0
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DEBUG
+        value: "false"
+      - key: NEXUSGRID_AGENT_TOKEN
+        sync: false
+
+  # Mark stale hosts offline every 5 minutes (was only done as a GET side-effect).
+  - type: cron
+    name: nexusgrid-mark-offline
+    runtime: python
+    rootDir: NexusGrid
+    schedule: "*/5 * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python manage.py mark_hosts_offline
+    envVars:
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DEBUG
+        value: "false"
+
+  # Purge telemetry older than MonitoringConfig.max_log_retention_days, daily.
+  - type: cron
+    name: nexusgrid-cleanup-logs
+    runtime: python
+    rootDir: NexusGrid
+    schedule: "17 3 * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python manage.py cleanup_old_logs
+    envVars:
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DEBUG
+        value: "false"

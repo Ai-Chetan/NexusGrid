@@ -48,6 +48,12 @@ class FaultReport(models.Model):
             models.Index(fields=['reported_at']),
             models.Index(fields=['system_name']),
         ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(risk_factor__gte=1) & models.Q(risk_factor__lte=5),
+                name='fault_risk_factor_range',
+            ),
+        ]
 
     def __str__(self):
         return f"Fault {self.fault_id} - {self.system_name}"

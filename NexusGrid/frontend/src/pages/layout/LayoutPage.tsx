@@ -628,7 +628,9 @@ export default function LayoutPage() {
         ...Object.entries(pendingRenames).map(([id, name]) =>
           layoutApi.updateItem(parseInt(id, 10), { name }),
         ),
-        ...pendingDeletes.map((id) => layoutApi.deleteItem(id)),
+        // The delete flow already asks the user to confirm each item; force
+        // opts into subtree deletion server-side (AUD-DATA-002 guard).
+        ...pendingDeletes.map((id) => layoutApi.deleteItem(id, true)),
       ]);
       qc.invalidateQueries({ queryKey: ['layout-items'] });
       setPendingRenames({});
@@ -724,15 +726,15 @@ export default function LayoutPage() {
   const { data: rawItems = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['layout-items', parentId],
     queryFn: () => layoutApi.getItems({ parent_id: parentId }).then((r) => r.data),
-    staleTime: 3_000,
-    refetchInterval: 3_000,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
   });
 
   const { data: systems = [] } = useQuery({
     queryKey: ['systems-list'],
     queryFn: () => layoutApi.getSystems().then((r) => r.data as SimpleSystem[]),
-    staleTime: 3_000,
-    refetchInterval: 3_000,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
   });
 
   // Fetch this user's lab assignments — used to gate content for restricted roles

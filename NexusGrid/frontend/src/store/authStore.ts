@@ -1,7 +1,15 @@
 import { create } from 'zustand';
 import type { User } from '@/types';
 import { authApi } from '@/lib/apiClient';
+import queryClient from '@/lib/queryClient';
 import { fetchCSRFToken } from '@/utils/csrf';
+
+function clearSessionCaches() {
+  queryClient.clear();
+  if (typeof caches !== 'undefined') {
+    caches.keys().then((keys) => keys.forEach((k) => { if (k.includes('api-cache')) void caches.delete(k); })).catch(() => undefined);
+  }
+}
 
 interface AuthState {
   user: User | null;
@@ -46,15 +54,9 @@ export const useAuthStore = create<AuthState>()(
       }
     },
 
-    register: async (username, email, password, confirmPassword) => {
-      set({ isLoading: true });
-      try {
-        const { data } = await authApi.register({ username, email, password, confirm_password: confirmPassword });
-        set({ user: data.user, isInitialized: true, isLoading: false });
-      } catch (err) {
-        set({ isLoading: false });
-        throw err;
-      }
+    register: async () => {
+      // Direct registration is closed server-side; use the OTP signup flow.
+      throw new Error('Registration requires email verification. Please use the signup OTP flow.');
     },
 
     logout: async () => {
@@ -62,6 +64,7 @@ export const useAuthStore = create<AuthState>()(
         await fetchCSRFToken();
         await authApi.logout();
       } finally {
+        clearSessionCaches();
         set({ user: null, isInitialized: true });
       }
     },
@@ -72,9 +75,10 @@ export const useAuthStore = create<AuthState>()(
   })
 );
 
-// Respond to 401/403 from the API interceptor
+// Respond to 401 from the API interceptor (403s keep the session; see apiClient).
 if (typeof window !== 'undefined') {
   window.addEventListener('auth:unauthorized', () => {
+    clearSessionCaches();
     useAuthStore.setState({ user: null, isInitialized: true });
   });
 }

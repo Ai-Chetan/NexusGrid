@@ -1,5 +1,10 @@
+import hmac
 import json
+import logging
+import os
 from datetime import timedelta
+from django.conf import settings
+from django.core.cache import cache
 from django.http import JsonResponse, HttpResponse
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
@@ -9,44 +14,62 @@ from django.db.models import Q
 from .models import SystemInfo, SystemCurrent
 from system_layout.models import MonitoringConfig, System, LayoutItem, SYSTEM_TYPES
 
+logger = logging.getLogger(__name__)
+
+MAX_INGEST_BYTES = 256 * 1024
+_METRICS_CACHE_KEYS = ['dashboard_metrics_v1', 'report_metrics_v1', 'monitoring_latest_v1']
+
+
+def _bust_metrics_cache():
+    try:
+        cache.delete_many(_METRICS_CACHE_KEYS)
+    except Exception:
+        pass
+
+
+def _expected_agent_token():
+    return getattr(settings, 'NEXUSGRID_AGENT_TOKEN', '') or os.environ.get('NEXUSGRID_AGENT_TOKEN', '')
+
+
+def _agent_token_ok(request):
+    expected = _expected_agent_token()
+    supplied = request.headers.get('X-Agent-Token') or request.META.get('HTTP_X_AGENT_TOKEN', '')
+    return bool(expected) and hmac.compare_digest(supplied or '', expected)
+
+
+def _agent_gate(request):
+    """Fail closed: agents must present the shared deployment token (SEC-001)."""
+    if not _expected_agent_token():
+        logger.error('agent.auth.unconfigured path=%s', request.path)
+        return JsonResponse({'error': 'Agent token is not configured on the server.'}, status=503)
+    if not _agent_token_ok(request):
+        logger.warning('agent.auth.rejected path=%s ip=%s', request.path, request.META.get('REMOTE_ADDR'))
+        return JsonResponse({'error': 'Unauthorized agent.'}, status=401)
+    return None
+
+
+def _download_gate(request):
+    if _download_authorized(request):
+        return None
+    if not _expected_agent_token():
+        return JsonResponse({'error': 'Agent token is not configured on the server.'}, status=503)
+    return JsonResponse({'error': 'Unauthorized.'}, status=401)
+
+
+def _download_authorized(request):
+    if _agent_token_ok(request):
+        return True
+    user = getattr(request, 'user', None)
+    return bool(user and user.is_authenticated and getattr(user, 'role', '') in ('Administrator', 'Lab Incharge', 'Lab Assistant'))
+
+
+def _cap_list(value, max_items):
+    return value[:max_items] if isinstance(value, list) else value
+
 
 @login_required(login_url="/login/")
 def system_status_api(request):
-    """Return latest snapshots from the current-state table."""
-    config = MonitoringConfig.get_config()
-    cutoff = timezone.now() - timedelta(minutes=config.offline_detection_threshold_minutes)
-    
-    # Mark systems offline
-    offline_hostnames = list(SystemCurrent.objects.filter(
-        last_seen_at__lt=cutoff,
-        health_state=SystemCurrent.STATE_ONLINE,
-    ).values_list('hostname', flat=True))
-    
-    SystemCurrent.objects.filter(
-        last_seen_at__lt=cutoff,
-        health_state=SystemCurrent.STATE_ONLINE,
-    ).update(health_state=SystemCurrent.STATE_OFFLINE)
-    
-    if offline_hostnames:
-        System.objects.filter(
-            Q(host_name__in=offline_hostnames) | Q(layout_item__name__in=offline_hostnames)
-        ).update(status='inactive')
-        
-    # Mark systems online
-    online_hostnames = list(SystemCurrent.objects.filter(
-        last_seen_at__gte=cutoff,
-    ).exclude(health_state=SystemCurrent.STATE_ONLINE).values_list('hostname', flat=True))
-    
-    SystemCurrent.objects.filter(
-        last_seen_at__gte=cutoff,
-    ).exclude(health_state=SystemCurrent.STATE_ONLINE).update(health_state=SystemCurrent.STATE_ONLINE)
-    
-    if online_hostnames:
-        System.objects.filter(
-            Q(host_name__in=online_hostnames) | Q(layout_item__name__in=online_hostnames)
-        ).update(status='active')
-
-
+    """Return latest snapshots from the current-state table (read-only; AUD-BUG-007)."""
     infos = [
         row.latest_info
         for row in SystemCurrent.objects.select_related('latest_info').order_by('hostname')
@@ -106,8 +129,21 @@ def system_status_api(request):
 @require_POST
 def ingest_system_info(request):
     """Agent endpoint: receives hardware metrics POSTed by a monitored machine."""
+    denied = _agent_gate(request)
+    if denied:
+        return denied
+    # Content-Length first: accessing request.body above Django's own
+    # DATA_UPLOAD_MAX_MEMORY_SIZE would raise before our cap can respond.
+    try:
+        _content_length = int(request.META.get('CONTENT_LENGTH') or 0)
+    except (TypeError, ValueError):
+        _content_length = 0
+    if _content_length > MAX_INGEST_BYTES or len(request.body or b'') > MAX_INGEST_BYTES:
+        return JsonResponse({'error': 'Payload too large.'}, status=413)
     try:
         data = json.loads(request.body)
+        if not isinstance(data, dict):
+            return JsonResponse({'error': 'JSON object required.'}, status=400)
 
         def as_int(value):
             try:
@@ -137,9 +173,13 @@ def ingest_system_info(request):
                 return False
             return None
 
-        hostname = data.get('hostname', '').strip()
-        if not hostname:
+        hostname = str(data.get('hostname') or '').strip()
+        if not hostname or len(hostname) > 255:
             return JsonResponse({'error': 'hostname is required'}, status=400)
+        _rate_limit_key = f'ingest:{hostname.lower()}'
+        if (cache.get(_rate_limit_key) or 0) >= 120:
+            return JsonResponse({'error': 'Ingest rate limit exceeded.'}, status=429)
+        cache.set(_rate_limit_key, (cache.get(_rate_limit_key) or 0) + 1, 60)
             
         boot_time = as_float(data.get('boot_time'))
         today_uptime_seconds = as_float(data.get('today_uptime_seconds'))
@@ -155,23 +195,21 @@ def ingest_system_info(request):
         midnight_ts = midnight_dt.timestamp()
         now_ts = now_dt.timestamp()
 
+        # Bounded rescan (AUD-PERF-004): a day's heartbeats at 30s cadence is
+        # at most ~2,880 rows; cap defensively at the newest 5,000.
         today_snaps = list(
             SystemInfo.objects.filter(
                 hostname__iexact=hostname,
                 timestamp__gte=midnight_dt,
-            ).values('boot_time', 'timestamp')
+            ).order_by('-timestamp')[:5000].values('boot_time', 'timestamp')
         )
         today_snaps.append({'boot_time': boot_time, 'timestamp': now_dt})
 
         from api_v1.views import _calculate_daily_uptime
         computed_today_uptime = _calculate_daily_uptime(today_snaps, midnight_ts)
 
-        print(f"DEBUG: computed={computed_today_uptime}, payload={today_uptime_seconds}")
-
-        if today_uptime_seconds is not None:
-            today_uptime_seconds = max(today_uptime_seconds, computed_today_uptime)
-        else:
-            today_uptime_seconds = computed_today_uptime
+        # Server-authoritative uptime (AUD-BUG-009): client values never raise the stored total.
+        today_uptime_seconds = computed_today_uptime
 
         today_date = today_date or today_date_str
         acc_sec = int(today_uptime_seconds)
@@ -195,7 +233,7 @@ def ingest_system_info(request):
             cpu_min_freq=as_float(data.get('cpu_min_freq')),
             cpu_current_freq=as_float(data.get('cpu_current_freq')),
             cpu_usage=as_float(data.get('cpu_usage')),
-            cpu_load_avg=data.get('cpu_load_avg'),
+            cpu_load_avg=_cap_list(data.get('cpu_load_avg'), 3),
             memory_total=as_float(data.get('memory_total')),
             memory_available=as_float(data.get('memory_available')),
             memory_used=as_float(data.get('memory_used')),
@@ -211,11 +249,11 @@ def ingest_system_info(request):
             disk_write_bytes=as_int(data.get('disk_write_bytes')),
             bytes_sent=as_int(data.get('bytes_sent')),
             bytes_received=as_int(data.get('bytes_received')),
-            top_processes=data.get('top_processes'),
+            top_processes=_cap_list(data.get('top_processes'), 20),
             users_count=as_int(data.get('users_count')),
-            logged_in_users=data.get('logged_in_users'),
+            logged_in_users=str(data.get('logged_in_users') or '')[:4000] or None,
             gpu_available=as_bool(data.get('gpu_available')),
-            gpu_stats=data.get('gpu_stats'),
+            gpu_stats=_cap_list(data.get('gpu_stats'), 10),
             boot_time=boot_time,
             uptime_seconds=as_float(data.get('uptime_seconds')),
             today_uptime_seconds=today_uptime_seconds,
@@ -234,8 +272,7 @@ def ingest_system_info(request):
         )
 
         # Keep API v1 monitoring endpoint fresh after each ingest.
-        from django.core.cache import cache
-        cache.delete('monitoring_latest_v1')
+        _bust_metrics_cache()
 
         # Auto-mark the matching System as active so the layout shows green
         System.objects.filter(
@@ -270,9 +307,17 @@ def ingest_system_info(request):
                 Q(host_name__in=stale_hostnames) | Q(layout_item__name__in=stale_hostnames)
             ).update(status='inactive')
 
+        # RAM alerts are evaluated at write time, not on GET reads (AUD-BUG-007).
+        try:
+            from api_v1.services.notifications import create_system_alert_if_needed
+            create_system_alert_if_needed(hostname=info.hostname, memory_usage_percent=info.memory_usage_percent)
+        except Exception:
+            logger.exception('agent.alert.failed hostname=%s', hostname)
+
         return JsonResponse({'status': 'ok', 'debug': computed_today_uptime})
-    except Exception as e:
-        return JsonResponse({'error': str(e)}, status=400)
+    except Exception:
+        logger.exception('agent.ingest.failed')
+        return JsonResponse({'error': 'Invalid payload.'}, status=400)
 
 
 @csrf_exempt
@@ -283,38 +328,41 @@ def mark_system_offline(request):
     Called by send_offline.bat when the PC shuts down or logs off.
     Expects JSON body: {"hostname": "<machine-hostname>"}
     """
+    denied = _agent_gate(request)
+    if denied:
+        return denied
     try:
         data = json.loads(request.body)
-        hostname = (data.get('hostname') or '').strip()
-        if not hostname:
+        if not isinstance(data, dict):
+            return JsonResponse({'error': 'JSON object required.'}, status=400)
+        hostname = str(data.get('hostname') or '').strip()
+        if not hostname or len(hostname) > 255:
             return JsonResponse({'error': 'hostname is required'}, status=400)
 
         hostname_key = hostname.lower()
-
         updated = SystemCurrent.objects.filter(hostname_key=hostname_key).update(
             health_state=SystemCurrent.STATE_OFFLINE,
         )
-
-        # Mark the System layout entry as inactive immediately (grey color)
         System.objects.filter(
             Q(host_name__iexact=hostname) | Q(layout_item__name__iexact=hostname)
         ).update(status='inactive')
-
-        # Invalidate monitoring cache so UI reflects new state immediately
-        from django.core.cache import cache
-        cache.delete('monitoring_latest_v1')
+        _bust_metrics_cache()
 
         return JsonResponse({
             'status': 'ok',
             'hostname': hostname,
-            'marked_offline': True,
+            'marked_offline': bool(updated),
         })
-    except Exception as e:
-        return JsonResponse({'error': str(e)}, status=400)
+    except Exception:
+        logger.exception('agent.offline.failed')
+        return JsonResponse({'error': 'Invalid payload.'}, status=400)
 
 
 def download_script(request):
     """Serve monitoring script API info or raw script for auto-updating."""
+    denied = _download_gate(request)
+    if denied:
+        return denied
     import os
     file_path = os.path.join(os.path.dirname(__file__), 'script.py')
     if not os.path.exists(file_path):
@@ -345,6 +393,9 @@ def download_script(request):
 
 def download_windows_installer(request):
     """API endpoint for Windows monitoring agent details & installer."""
+    denied = _download_gate(request)
+    if denied:
+        return denied
     import os
     file_path = os.path.join(os.path.dirname(__file__), 'install_monitoring.bat')
     if not os.path.exists(file_path):
@@ -371,6 +422,9 @@ def download_windows_installer(request):
 
 def download_linux_installer(request):
     """API endpoint for Linux monitoring agent details & installer."""
+    denied = _download_gate(request)
+    if denied:
+        return denied
     import os
     file_path = os.path.join(os.path.dirname(__file__), 'install_monitoring.sh')
     if not os.path.exists(file_path):

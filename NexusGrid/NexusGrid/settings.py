@@ -20,7 +20,11 @@ SECRET_KEY = env('SECRET_KEY') # No default here for production safety
 DEBUG = env.bool('DEBUG', default=False)
 
 # Allowed hosts for the application
-ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['127.0.0.1', 'localhost', '.onrender.com'])
+ALLOWED_HOSTS = env.list(
+    'ALLOWED_HOSTS',
+    default=['127.0.0.1', 'localhost', 'nexusgrid.onrender.com'] if env.bool('DEBUG', default=False)
+    else ['nexusgrid.onrender.com', 'nexusgrid-systems.vercel.app'],
+)
 
 # ── Cache + Session backend ───────────────────────────────────────────────────
 # Set USE_REDIS=True in .env / production environment when Redis is available.
@@ -54,7 +58,7 @@ INSTALLED_APPS = [
     # Third-Party Apps
     'rest_framework',             # Django REST Framework
     'corsheaders',                # CORS handling
-    "django_extensions",          # Useful management commands
+    # django_extensions is appended in DEBUG only (shell_plus etc. must not ship to prod).
 
     # Custom Project Apps
     'api_v1',
@@ -64,6 +68,9 @@ INSTALLED_APPS = [
     'faults',
     'resources',
 ]
+
+if DEBUG:
+    INSTALLED_APPS.append('django_extensions')
 
 # ------------------------------------------------------------------------------
 # 3. MIDDLEWARE CONFIGURATION
@@ -109,25 +116,17 @@ WSGI_APPLICATION = 'NexusGrid.wsgi.application'
 # 5. DATABASE CONFIGURATION
 # ------------------------------------------------------------------------------
 
-# DATABASES = {
-#     'default': {
-#         'ENGINE': 'django.db.backends.postgresql',
-#         'NAME': env('DB_NAME'),
-#         'USER': env('DB_USER'),
-#         'PASSWORD': env('DB_PASSWORD'),
-#         'HOST': env('DB_HOST'),
-#         'PORT': env('DB_PORT'),
-#     }
-# }
-
+_db_config = env.db('DATABASE_URL')
+_is_postgres = 'postgres' in _db_config.get('ENGINE', '')
 DATABASES = {
     'default': {
-        **env.db('DATABASE_URL'),
+        **_db_config,
+        # Postgres-only options (Neon wake-up timeout + TLS) — omitted for SQLite/local tests.
         'OPTIONS': {
-            'connect_timeout': 10,  # seconds — gives Neon time to wake up
+            'connect_timeout': 10,
             'sslmode': 'require',
-        },
-        'CONN_MAX_AGE': 0,  # Disable persistent connections (required for Neon serverless)
+        } if _is_postgres else {},
+        'CONN_MAX_AGE': 0 if _is_postgres else 60,
     }
 }
 
@@ -163,21 +162,9 @@ MEDIA_ROOT = BASE_DIR / "media"
 # 8. SECURITY SETTINGS (for deployment)
 # ------------------------------------------------------------------------------
 
-# if not DEBUG:
-#     SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=False)
-#     SESSION_COOKIE_SECURE = env.bool('SESSION_COOKIE_SECURE', default=True)
-#     CSRF_COOKIE_SECURE = env.bool('CSRF_COOKIE_SECURE', default=True)
-#     # SECURE_HSTS_SECONDS = env.int('SECURE_HSTS_SECONDS', default=31536000) # 1 year
-#     SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', default=True)
-#     SECURE_HSTS_PRELOAD = env.bool('SECURE_HSTS_PRELOAD', default=True)
-# else:
-#     SECURE_SSL_REDIRECT = False
-#     SESSION_COOKIE_SECURE = False
-#     CSRF_COOKIE_SECURE = False
-
 SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=not DEBUG)
-SESSION_COOKIE_SECURE = True
-CSRF_COOKIE_SECURE = True
+SESSION_COOKIE_SECURE = env.bool('SESSION_COOKIE_SECURE', default=not DEBUG)
+CSRF_COOKIE_SECURE = env.bool('CSRF_COOKIE_SECURE', default=not DEBUG)
 SECURE_HSTS_SECONDS = env.int('SECURE_HSTS_SECONDS', default=31536000 if not DEBUG else 0)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', default=not DEBUG)
 SECURE_HSTS_PRELOAD = env.bool('SECURE_HSTS_PRELOAD', default=not DEBUG)
@@ -211,6 +198,16 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework.authentication.SessionAuthentication',
     ],
+    # Backstop throttles; tighter per-surface limits live in the views
+    # (login failures, OTP requests, broadcast, agent ingest).
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '1000/day',
+        'user': '200000/day',
+    },
 }
 
 # ------------------------------------------------------------------------------
@@ -222,21 +219,22 @@ PUBLIC_FRONTEND_ORIGINS = [
     "https://nexusgrid.onrender.com",
 ]
 
-CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[
+_LOCAL_DEV_ORIGINS = [
     "http://localhost:8000",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+] if DEBUG else []
+
+CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[
+    *_LOCAL_DEV_ORIGINS,
     *PUBLIC_FRONTEND_ORIGINS,
 ])
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOWED_ORIGIN_REGEXES = env.list(
-    "CORS_ALLOWED_ORIGIN_REGEXES",
-    default=[r"^https://.*\.vercel\.app$"],
-)
+# No wildcard regex by default: any *.vercel.app origin would gain credentialed
+# access. Set CORS_ALLOWED_ORIGIN_REGEXES explicitly for preview deployments.
+CORS_ALLOWED_ORIGIN_REGEXES = env.list("CORS_ALLOWED_ORIGIN_REGEXES", default=[])
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:8000",
+    *_LOCAL_DEV_ORIGINS,
     *PUBLIC_FRONTEND_ORIGINS,
 ])
 # CORS_ALLOW_ALL_ORIGINS = True # Be careful with this in production!
@@ -284,12 +282,21 @@ else:
 # 13. EMAIL CONFIGURATION
 # ------------------------------------------------------------------------------
 
+# Shared token enrolled agents must present (X-Agent-Token). Empty = fail closed (503).
+NEXUSGRID_AGENT_TOKEN = env('NEXUSGRID_AGENT_TOKEN', default='')
+
 EMAIL_HOST = env('EMAIL_HOST', default='smtp.example.com')
 EMAIL_PORT = env.int('EMAIL_PORT', default=587)
 EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
+EMAIL_TIMEOUT = env.int('EMAIL_TIMEOUT', default=10)
 EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='webmaster@example.com')
+ADMINS = [('NexusGrid Admin', env('EMAIL_HOST_USER', default=''))] if env('EMAIL_HOST_USER', default='') else []
+
+# Public contact-form submissions are rejected by default unless a mail
+# transport is configured (see api_v1 ContactView).
+CONTACT_FORM_ENABLED = env.bool('CONTACT_FORM_ENABLED', default=False)
 
 # ------------------------------------------------------------------------------
 # 14. LOGGING (Optional - Good for Production)
@@ -313,5 +320,9 @@ LOGGING = {
             'level': os.getenv('DJANGO_LOG_LEVEL', 'INFO'),
             'propagate': False,
         },
+        # Security-relevant events (auth failures, OTP abuse, agent rejects)
+        # are emitted by api_v1/monitoring loggers.
+        'api_v1': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+        'monitoring': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
     },
 }

@@ -24,8 +24,10 @@ def p(msg): print(msg, flush=True)
 
 # ── 1. Write nexusgrid_config.bat ────────────────────────────────────────────
 config_bat = os.path.join(script_dir, "nexusgrid_config.bat")
+agent_token = os.environ.get('NEXUSGRID_AGENT_TOKEN', '')
 with open(config_bat, "w", newline="") as f:
     f.write(f'set "NEXUSGRID_BASE_URL={base_url}"\r\n')
+    f.write(f'set "NEXUSGRID_AGENT_TOKEN={agent_token}"\r\n')
     f.write(f'set "PYTHON_EXE={python_exe}"\r\n')
     f.write(f'set "PYTHONW_EXE={pythonw_exe}"\r\n')
 
@@ -60,7 +62,7 @@ monitoring_xml = f"""<?xml version="1.0" encoding="UTF-16"?>
   <Principals>
     <Principal id="Author">
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>HighestAvailable</RunLevel>
+      <RunLevel>Limited</RunLevel>
     </Principal>
   </Principals>
   <Actions>
@@ -116,7 +118,7 @@ with open(offline_xml_path, "w", encoding="utf-16") as f:
 # ── 4. Register tasks via schtasks ───────────────────────────────────────────
 r1 = subprocess.run(
     ["schtasks", "/create", "/tn", "NexusGridMonitoring", "/xml", task_xml, "/f"],
-    capture_output=True
+    capture_output=True, timeout=60
 )
 if r1.returncode == 0:
     p("[OK] Task Scheduler job 'NexusGridMonitoring' created - runs every 1 minute + on boot/logon")
@@ -124,11 +126,11 @@ if r1.returncode == 0:
 else:
     p("[NOTE] Task Scheduler (monitoring) needed higher privileges. Falling back to Startup folder...")
     try: os.remove(task_xml)
-    except: pass
+    except Exception: pass
 
 r2 = subprocess.run(
     ["schtasks", "/create", "/tn", "NexusGridOffline", "/xml", offline_xml_path, "/f"],
-    capture_output=True
+    capture_output=True, timeout=60
 )
 if r2.returncode == 0:
     p("[OK] Task Scheduler job 'NexusGridOffline' created - sends offline signal on shutdown/logoff (EventID 1074/7002)")
@@ -136,7 +138,7 @@ if r2.returncode == 0:
 else:
     p("[NOTE] Shutdown task needed higher privileges.")
     try: os.remove(offline_xml_path)
-    except: pass
+    except Exception: pass
 
 # ── 5. Startup folder VBS fallback ───────────────────────────────────────────
 # On boot: silently run install_monitoring.bat so system turns GREEN immediately

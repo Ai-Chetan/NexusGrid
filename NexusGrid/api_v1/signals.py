@@ -12,7 +12,7 @@ from django.core.cache import cache
 
 from faults.models import FaultReport
 from resources.models import ResourceRequest
-from system_layout.models import System
+from system_layout.models import Lab, System
 
 # Match the keys defined in api_v1/services/metrics.py
 _METRICS_KEYS = ['dashboard_metrics_v1', 'report_metrics_v1']
@@ -34,4 +34,10 @@ def on_resource_change(sender, **kwargs):
 
 @receiver([post_save, post_delete], sender=System)
 def on_system_change(sender, **kwargs):
+    _bust_metrics()
+
+
+@receiver([post_save, post_delete], sender=Lab)
+def on_lab_change(sender, **kwargs):
+    # Lab create/delete changes cached labs_total even with no System rows.
     _bust_metrics()

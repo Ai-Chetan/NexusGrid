@@ -22,7 +22,14 @@ class UserSerializer(serializers.ModelSerializer):
     def get_assigned_labs(self, obj):
         if obj.role not in ('Lab Incharge', 'Lab Assistant'):
             return []
-        # ponytail: per-user query; fine at campus scale + list endpoint is cached 5 min.
+        # Use the prefetched assignments when the view provides them (no per-row query).
+        prefetched = getattr(obj, '_prefetched_objects_cache', {}).get('lab_assignments')
+        if prefetched is not None:
+            today = timezone.now().date()
+            return [
+                a.lab.lab_name for a in prefetched
+                if (not a.start_date or a.start_date <= today) and (not a.end_date or a.end_date >= today)
+            ]
         return list(
             LabAssignment.get_active_labs_for_user(obj)
             .values_list('lab__lab_name', flat=True)
@@ -288,16 +295,32 @@ class LabUpdateSerializer(serializers.ModelSerializer):
         fields = ['lab_name', 'lab_code', 'location', 'capacity', 'dimension', 'quick_info',
                   'instructor_ids', 'assistant_ids']
 
+    def validate(self, attrs):
+        # M2M ids must exist and carry the matching assignable role.
+        for key, expected in (('instructor_ids', 'Lab Incharge'), ('assistant_ids', 'Lab Assistant')):
+            ids = attrs.get(key)
+            if ids is None:
+                continue
+            users = list(User.objects.filter(id__in=ids))
+            if len(users) != len(set(ids)):
+                raise serializers.ValidationError({key: 'Unknown user id(s).'})
+            wrong = [u.username for u in users if u.role != expected]
+            if wrong:
+                raise serializers.ValidationError({key: f'User(s) must have role "{expected}": {wrong}'})
+        return attrs
+
     def update(self, instance, validated_data):
+        from django.db import transaction
         instructor_ids = validated_data.pop('instructor_ids', None)
         assistant_ids = validated_data.pop('assistant_ids', None)
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        instance.save()
-        if instructor_ids is not None:
-            instance.instructors.set(User.objects.filter(id__in=instructor_ids))
-        if assistant_ids is not None:
-            instance.assistants.set(User.objects.filter(id__in=assistant_ids))
+        with transaction.atomic():
+            for attr, value in validated_data.items():
+                setattr(instance, attr, value)
+            instance.save()
+            if instructor_ids is not None:
+                instance.instructors.set(User.objects.filter(id__in=instructor_ids))
+            if assistant_ids is not None:
+                instance.assistants.set(User.objects.filter(id__in=assistant_ids))
         return instance
 
 
@@ -330,16 +353,17 @@ class FaultReportSerializer(serializers.ModelSerializer):
 
 
 class FaultReportCreateSerializer(serializers.ModelSerializer):
-    system_id = serializers.IntegerField(write_only=True)
+    # PK-related field: unknown ids are a validation error (400), never a 500.
+    system_id = serializers.PrimaryKeyRelatedField(
+        queryset=System.objects.all(), source='system_name', write_only=True,
+    )
 
     class Meta:
         model = FaultReport
         fields = ['system_id', 'fault_type', 'risk_factor', 'description']
 
     def create(self, validated_data):
-        system = System.objects.get(id=validated_data.pop('system_id'))
         return FaultReport.objects.create(
-            system_name=system,
             reported_by=self.context['request'].user,
             **validated_data,
         )
@@ -387,16 +411,17 @@ class ResourceRequestSerializer(serializers.ModelSerializer):
 
 
 class ResourceCreateSerializer(serializers.ModelSerializer):
-    system_id = serializers.IntegerField(write_only=True)
+    system_id = serializers.PrimaryKeyRelatedField(
+        queryset=System.objects.all(), source='system_name', write_only=True,
+    )
+    quantity = serializers.IntegerField(min_value=1, required=False, default=1)
 
     class Meta:
         model = ResourceRequest
         fields = ['system_id', 'resource_name', 'description', 'quantity']
 
     def create(self, validated_data):
-        system = System.objects.get(id=validated_data.pop('system_id'))
         return ResourceRequest.objects.create(
-            system_name=system,
             requested_by=self.context['request'].user,
             **validated_data,
         )

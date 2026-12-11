@@ -1,7 +1,12 @@
 // Shared CSV/export helpers used by Reports and Admin Oversight pages.
 
 export function csvEscape(value: unknown): string {
-  const raw = String(value ?? '').replace(/\r?\n/g, ' ').trim();
+  let raw = String(value ?? '').replace(/\r?\n/g, ' ').trim();
+  // Neutralise spreadsheet formula injection: a leading =,+,-,@,tab or CR
+  // would execute as a formula when opened in Excel/Sheets.
+  if (/^[=+\-@\t\r]/.test(raw)) {
+    raw = `'${raw}`;
+  }
   if (raw.includes(',') || raw.includes('"')) {
     return `"${raw.replace(/"/g, '""')}"`;
   }
@@ -9,7 +14,7 @@ export function csvEscape(value: unknown): string {
 }
 
 export function buildCsvSection(title: string, headers: string[], rows: unknown[][]): string {
-  const lines = [title, headers.join(',')];
+  const lines = [title, headers.map(csvEscape).join(',')];
   rows.forEach((row) => lines.push(row.map(csvEscape).join(',')));
   lines.push('');
   return lines.join('\n');

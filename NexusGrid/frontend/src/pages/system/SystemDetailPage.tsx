@@ -118,7 +118,7 @@ export default function SystemDetailPage() {
   const [resourceDesc, setResourceDesc] = useState('');
 
   const createFaultMutation = useMutation({
-    mutationFn: (data: { fault_type: string; description: string; system_host_name: string }) =>
+    mutationFn: (data: { system_id: number; fault_type: string; description: string }) =>
       faultsApi.create(data),
     onSuccess: () => {
       toast.success('Fault report submitted successfully');
@@ -132,7 +132,7 @@ export default function SystemDetailPage() {
   });
 
   const createResourceMutation = useMutation({
-    mutationFn: (data: { resource_name: string; description: string; system_host_name: string }) =>
+    mutationFn: (data: { system_id: number; resource_name: string; description: string }) =>
       resourcesApi.create(data),
     onSuccess: () => {
       toast.success('Resource request submitted successfully');
@@ -162,8 +162,8 @@ export default function SystemDetailPage() {
   const { data: systems = [] } = useQuery<SimpleSystem[]>({
     queryKey: ['systems-list'],
     queryFn: () => layoutApi.getSystems().then((r) => r.data as SimpleSystem[]),
-    staleTime: 5_000,
-    refetchInterval: 5_000,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
   });
 
   const system = useMemo(() => systems.find((s) => s.layout_item_id === itemIdNum) ?? null, [systems, itemIdNum]);
@@ -172,7 +172,7 @@ export default function SystemDetailPage() {
     queryKey: ['item-monitoring-latest', itemIdNum],
     queryFn: () => layoutApi.getItemMonitoring(itemIdNum).then((r) => r.data as SystemInfo),
     enabled: Number.isFinite(itemIdNum),
-    refetchInterval: 5_000,
+    refetchInterval: 15_000,
   });
 
   const gpuStats = latest?.gpu_stats ?? [];
@@ -182,7 +182,7 @@ export default function SystemDetailPage() {
     queryKey: ['item-monitoring-history', itemIdNum],
     queryFn: () => layoutApi.getItemMonitoringHistory(itemIdNum, 120).then((r) => r.data as MonitoringHistoryResponse),
     enabled: Number.isFinite(itemIdNum),
-    refetchInterval: 10_000,
+    refetchInterval: 20_000,
   });
 
   const history = historyResponse?.history ?? [];
@@ -755,11 +755,11 @@ export default function SystemDetailPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!faultDesc.trim()) return;
+            if (!faultDesc.trim() || !system) return;
             createFaultMutation.mutate({
+              system_id: system.id,
               fault_type: faultType,
               description: faultDesc,
-              system_host_name: system?.host_name ?? item.name,
             });
           }}
           className="space-y-4"
@@ -772,12 +772,8 @@ export default function SystemDetailPage() {
               className="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2.5"
             >
               <option value="Hardware">Hardware Fault</option>
-              <option value="Display / Monitor">Display / Monitor</option>
-              <option value="GPU / Graphics">GPU / Graphics Fault</option>
-              <option value="Peripherals">Peripherals (Keyboard/Mouse)</option>
+              <option value="Software">Software Issue</option>
               <option value="Network">Network / Connectivity</option>
-              <option value="Power / UPS">Power / UPS</option>
-              <option value="Other">Other Issue</option>
             </select>
           </div>
 
@@ -812,11 +808,11 @@ export default function SystemDetailPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!resourceName.trim() || !resourceDesc.trim()) return;
+            if (!resourceName.trim() || !resourceDesc.trim() || !system) return;
             createResourceMutation.mutate({
+              system_id: system.id,
               resource_name: resourceName,
               description: resourceDesc,
-              system_host_name: system?.host_name ?? item.name,
             });
           }}
           className="space-y-4"

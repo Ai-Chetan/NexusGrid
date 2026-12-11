@@ -206,7 +206,9 @@ export default function Header({ onSidebarToggle }: HeaderProps) {
       await markRead.mutateAsync(notification.id);
     }
     setOpenNotifs(false);
-    navigate(notification.target_url || '/app/dashboard');
+    // Deep-links are allowlisted to internal app routes only (no open redirect).
+    const target = notification.target_url || '';
+    navigate(target.startsWith('/app/') || target.startsWith('/app?') ? target : '/app/dashboard');
   };
 
   return (

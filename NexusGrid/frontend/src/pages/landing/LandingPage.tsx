@@ -8,6 +8,7 @@ import {
   Send, Github, Twitter, Linkedin, Sun, Moon,
 } from 'lucide-react';
 import { useTheme } from '@/hooks/useTheme';
+import { contactApi } from '@/lib/apiClient';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Feature {
@@ -690,17 +691,23 @@ function WhyNexusGrid() {
 function Contact() {
   const [form, setForm] = useState({ name: '', email: '', subject: '', message: '' });
   const [submitted, setSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState(false);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    // TODO: wire to backend contact endpoint
-    setSubmitted(true);
-    setTimeout(() => setSubmitted(false), 5000);
-    setForm({ name: '', email: '', subject: '', message: '' });
+    try {
+      await contactApi.submit(form);
+      setSubmitted(true);
+      setTimeout(() => setSubmitted(false), 5000);
+      setForm({ name: '', email: '', subject: '', message: '' });
+    } catch {
+      setSubmitError(true);
+      setTimeout(() => setSubmitError(false), 5000);
+    }
   };
 
   return (
@@ -732,6 +739,14 @@ function Contact() {
                               rounded-xl text-emerald-400 text-sm">
                 <CheckCircle className="w-4 h-4 shrink-0" />
                 Message sent! We'll get back to you within 24 hours.
+              </div>
+            )}
+
+            {submitError && (
+              <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 bg-red-500/10 border border-red-500/30
+                              rounded-xl text-red-400 text-sm">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                Could not send your message right now. Please try again later.
               </div>
             )}
 

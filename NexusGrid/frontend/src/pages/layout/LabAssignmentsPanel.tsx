@@ -5,7 +5,7 @@
  */
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useForm } from 'react-hook-form';
+import { useForm, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
@@ -89,7 +89,7 @@ function AssignModal({
     : config?.max_assistants_per_lab ?? 1;
 
   const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm<AssignForm>({
-    resolver: zodResolver(assignSchema),
+    resolver: zodResolver(assignSchema) as Resolver<AssignForm>,
   });
 
   const mutation = useMutation({

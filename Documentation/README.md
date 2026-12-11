@@ -26,11 +26,10 @@ The goal of NexusGrid is simple: help administrators, instructors, assistants, s
 
 - Public landing page that introduces the platform and its value.
 - Login and logout.
-- New user registration.
-- Signup OTP verification.
+- New user registration via email OTP verification.
 - Forgot password request and verification.
 - Profile update.
-- Account deletion.
+- Account deletion (current password required).
 - Session-based authentication with CSRF protection.
 - Role-aware access control.
 
@@ -126,11 +125,11 @@ The goal of NexusGrid is simple: help administrators, instructors, assistants, s
 
 ### Remote Monitoring Agent
 
-- Downloadable monitoring script for managed systems.
+- Downloadable monitoring script for managed systems (enrolment token required).
 - Windows installer download endpoint.
 - Linux installer download endpoint.
 - Status endpoint for monitored hosts.
-- Ingest endpoint for telemetry submission.
+- Ingest endpoint for telemetry submission (authenticated by the enrolment token; installers verify a pinned checksum of the agent script before running it).
 
 ## Main User Flow
 

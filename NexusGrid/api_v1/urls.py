@@ -3,6 +3,7 @@ from . import views
 
 urlpatterns = [
     path('csrf/', views.get_csrf_token, name='api-csrf-token'),
+    path('contact/', views.ContactView.as_view(), name='api-contact'),
 
     # Auth
     path('auth/login/', views.LoginView.as_view(), name='api-login'),

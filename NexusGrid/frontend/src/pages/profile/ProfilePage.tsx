@@ -304,15 +304,16 @@ function DeleteAccountSection() {
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
   const [confirmText, setConfirmText] = useState('');
+  const [password, setPassword] = useState('');
 
   const deleteMutation = useMutation({
-    mutationFn: () => profileApi.deleteAccount(),
+    mutationFn: () => profileApi.deleteAccount(password),
     onSuccess: () => {
       logout();
       navigate('/login', { replace: true });
       toast.success('Your account has been permanently deleted.');
     },
-    onError: () => toast.error('Failed to delete account. Please try again.'),
+    onError: () => toast.error('Failed to delete account. Check your password and try again.'),
   });
 
   if (!confirming) {
@@ -335,6 +336,18 @@ function DeleteAccountSection() {
           and all associated data will be deleted immediately.
         </p>
       </div>
+      <label htmlFor="delete-password" className="text-xs text-slate-600 dark:text-slate-400">
+        Enter your current password to confirm:
+      </label>
+      <input
+        id="delete-password"
+        type="password"
+        value={password}
+        onChange={e => setPassword(e.target.value)}
+        placeholder="Current password"
+        autoComplete="current-password"
+        className="block w-full sm:w-64 px-3 py-2 rounded-lg border border-red-300 dark:border-red-700 bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+      />
       <p className="text-xs text-slate-600 dark:text-slate-400">
         Type <span className="font-semibold text-slate-800 dark:text-slate-200">DELETE</span> to confirm:
       </p>
@@ -350,7 +363,7 @@ function DeleteAccountSection() {
       <div className="flex items-center gap-2">
         <button
           onClick={() => deleteMutation.mutate()}
-          disabled={confirmText !== 'DELETE' || deleteMutation.isPending}
+          disabled={confirmText !== 'DELETE' || !password || deleteMutation.isPending}
           className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-red-600 text-white text-sm
                      font-medium hover:bg-red-700 disabled:opacity-50 disabled:pointer-events-none transition-colors"
         >

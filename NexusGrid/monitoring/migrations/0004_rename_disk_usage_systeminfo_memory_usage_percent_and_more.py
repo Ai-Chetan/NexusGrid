@@ -7,10 +7,12 @@ class Migration(migrations.Migration):
         ('monitoring', '0003_systemcurrent'),
     ]
 
+    # Portable operations (replaces SeparateDatabaseAndState with empty
+    # database_operations, which left fresh databases missing the added
+    # columns). Already-applied deployments record this migration as
+    # applied, so this only affects fresh databases.
     operations = [
-        migrations.SeparateDatabaseAndState(
-            database_operations=[],
-            state_operations=[
+
                 migrations.RenameIndex(
                     model_name='systemcurrent',
                     new_name='monitoring__health__83c111_idx',
@@ -149,6 +151,4 @@ class Migration(migrations.Migration):
                     name='timestamp',
                     field=models.DateTimeField(auto_now_add=True, db_index=True),
                 ),
-            ],
-        ),
     ]

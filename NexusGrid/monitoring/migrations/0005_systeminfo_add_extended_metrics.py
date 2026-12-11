@@ -7,35 +7,10 @@ class Migration(migrations.Migration):
         ('monitoring', '0004_rename_disk_usage_systeminfo_memory_usage_percent_and_more'),
     ]
 
+    # Portable AddField operations (replaces the Postgres-only RunSQL
+    # ADD COLUMN IF NOT EXISTS form). Already-applied deployments record
+    # this migration as applied, so this only affects fresh databases.
     operations = [
-        migrations.SeparateDatabaseAndState(
-            database_operations=[
-                migrations.RunSQL(
-                    sql='''
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS cpu_load_avg jsonb;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS swap_total double precision;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS swap_used double precision;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS swap_usage_percent double precision;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS disk_read_bytes bigint;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS disk_write_bytes bigint;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS top_processes jsonb;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS gpu_available boolean;
-                        ALTER TABLE monitoring_systeminfo ADD COLUMN IF NOT EXISTS gpu_stats jsonb;
-                    ''',
-                    reverse_sql='''
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS gpu_stats;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS gpu_available;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS top_processes;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS disk_write_bytes;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS disk_read_bytes;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS swap_usage_percent;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS swap_used;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS swap_total;
-                        ALTER TABLE monitoring_systeminfo DROP COLUMN IF EXISTS cpu_load_avg;
-                    ''',
-                ),
-            ],
-            state_operations=[
                 migrations.AddField(
                     model_name='systeminfo',
                     name='cpu_load_avg',
@@ -81,6 +56,4 @@ class Migration(migrations.Migration):
                     name='gpu_stats',
                     field=models.JSONField(blank=True, null=True),
                 ),
-            ],
-        ),
     ]

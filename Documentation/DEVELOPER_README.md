@@ -16,17 +16,17 @@ This repository contains a Django REST backend and a React + Vite frontend for t
 
 ## Prerequisites
 
-- Python 3.x with virtual environment support.
-- Node.js and npm for the frontend.
-- PostgreSQL or another database supported by `DATABASE_URL`.
-- Optional Redis for cache/session improvements.
+- Python 3.13 with virtual environment support (CI-tested).
+- Node.js 22 and npm for the frontend.
+- PostgreSQL for production (the layout ancestor CTEs are Postgres-shaped); SQLite via `DATABASE_URL` works for local checks/tests.
+- Optional Redis for cache/session improvements (without it, an in-process LocMem cache is used per worker).
 
 ## Local Setup
 
 ### Backend
 
 1. Create and activate a Python virtual environment.
-2. Install dependencies with `pip install -r requirements.txt`.
+2. Install dependencies with `pip install -r requirements.txt` (add `-r requirements-dev.txt` for dev tools such as `django-extensions` and `pip-audit`).
 3. Set the required environment variables.
 4. Run migrations with `python manage.py migrate`.
 5. Create a superuser with `python manage.py createsuperuser`.
@@ -35,7 +35,7 @@ This repository contains a Django REST backend and a React + Vite frontend for t
 ### Frontend
 
 1. Change into the frontend directory.
-2. Install dependencies with `npm install`.
+2. Install dependencies with `npm ci` (exact lockfile install).
 3. Start the dev server with `npm run dev`.
 4. Build for production with `npm run build`.
 
@@ -51,20 +51,30 @@ The backend reads configuration from `.env`.
 - `CSRF_TRUSTED_ORIGINS`
 - `USE_REDIS` if Redis is available
 - `REDIS_HOST` and `REDIS_PORT` if Redis is used
+- `NEXUSGRID_AGENT_TOKEN` — shared token monitoring agents must present (`X-Agent-Token`); ingest fails closed when unset
+- `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` — OTP/contact mail
+- `CONTACT_FORM_ENABLED` — set to `true` (with mail configured) to enable the landing contact form
+- `DJANGO_LOG_LEVEL` — logging verbosity
+
+See `NexusGrid/.env.example` for the full annotated list.
 
 Important notes:
 
 - `SECRET_KEY` has no default and must be set.
 - `DATABASE_URL` is required because the settings build the default database from it.
-- When the frontend is hosted separately, cross-site session auth requires the configured CORS and CSRF origins to match the deployment URLs.
+- When the frontend is hosted separately, cross-site session auth requires the configured CORS and CSRF origins to match the deployment URLs. Production defaults are exact origins only — wildcard origin regexes are opt-in via `CORS_ALLOWED_ORIGIN_REGEXES`.
+- `ALLOWED_HOSTS` defaults to exact production hosts when `DEBUG=false` (localhost is only added when `DEBUG=true`).
+- Agent endpoints fail closed (503) until `NEXUSGRID_AGENT_TOKEN` is set on the server and on each enrolled host.
 
 ## Build And Deployment
 
 The repository includes a `build.sh` script for Unix-like deployment environments. It:
 
-- Installs Python dependencies.
+- Installs Python dependencies from `requirements.txt`.
+- Runs `python manage.py migrate --noinput`.
 - Runs `python manage.py collectstatic --noinput`.
-- Runs offline compression when the `compress` management command is available.
+
+The `Procfile` starts Gunicorn with explicit workers/threads/timeout bound to `$PORT`. The optional `render.yaml` blueprint defines the web service plus two cron jobs: `mark_hosts_offline` every 5 minutes and `cleanup_old_logs` daily (retention/offline detection no longer depend on request-path sweeps).
 
 For Windows or manual deployment, run the same steps directly.
 
@@ -72,7 +82,8 @@ For Windows or manual deployment, run the same steps directly.
 
 The main API prefix is `api/v1/`.
 
-- Auth: login, logout, register, OTP signup, forgot password, me.
+- Auth: login, logout, OTP signup (the legacy direct `register` endpoint returns 410), forgot password, me.
+- Contact: `POST contact/` (public, throttled; requires `CONTACT_FORM_ENABLED=true` and mail settings).
 - Dashboard: metrics and filtered summaries.
 - Layout: layout items, breadcrumbs, systems, labs.
 - Faults: list and detail views.
@@ -80,10 +91,11 @@ The main API prefix is `api/v1/`.
 - Reports: reports, maintenance summary, replacement costs, PC status.
 - Admin: staff activity, task sheet, budget summary.
 - Monitoring: current monitoring view, history, uptime, analytics, config.
-- Users: user list, create, detail, privileges stats, assignments, privileges config.
-- Profile: update and delete account.
+- Users: user list (Administrator only), create, detail, privileges stats (Administrator only), assignments, privileges config (staff read, Administrator write).
+- Profile: update (current-password verified) and delete account (current password required).
+- Reports and per-item monitoring/history/analytics are staff-scoped to assigned labs; Lab Incharge and students cannot use the reports API.
 
-The monitoring ingest API lives under `api/` and serves the remote agent.
+The monitoring ingest API lives under `api/` and serves the remote agent. Ingest, offline-signal and agent/installer downloads require the `X-Agent-Token` enrolment token (or an authenticated staff session for downloads).
 
 ## Monitoring Agent
 
@@ -91,8 +103,8 @@ The agent code is in `monitoring/script.py`.
 
 - It collects system telemetry with `psutil`.
 - It includes CPU, memory, disk, network, process, uptime, and GPU data when available.
-- It posts data to the ingest endpoint.
-- It can be distributed through the downloadable agent and installer endpoints.
+- It posts data to the ingest endpoint with the `X-Agent-Token` header taken from the host's `NEXUSGRID_AGENT_TOKEN` environment variable.
+- It can be distributed through the downloadable agent and installer endpoints (token or staff session required). Installers verify a pinned SHA-256 of `script.py` (`NEXUSGRID_SCRIPT_SHA256`); update the pin in both installers for every reviewed agent release.
 
 ## Data Model Highlights
 
@@ -112,8 +124,8 @@ The agent code is in `monitoring/script.py`.
 ## Frontend Routes
 
 - Public: landing, login, signup.
-- Protected app: dashboard, layout, faults, resources, reports, monitoring, system detail, users, admin settings, profile.
-- Role-gated routes are enforced in the client router, with backend permissions still expected to protect the API.
+- Protected app: dashboard, layout, faults, resources, reports (Administrator/Lab Assistant), monitoring (Administrator/Lab Incharge/Lab Assistant), system detail, users (Administrator), admin settings (Administrator), profile.
+- Role-gated routes are enforced in the client router, and the backend independently enforces roles and lab assignments on every endpoint.
 
 ## Development Notes
 
@@ -122,6 +134,8 @@ The agent code is in `monitoring/script.py`.
 - `api_v1` is the main integration surface for the React app.
 - `monitoring` includes the ingest and status endpoints used by remote hosts.
 - Many list views rely on query annotations, prefetching, and cached queries, so preserve those patterns when extending endpoints.
+- Regression tests live in `api_v1/tests.py` (`python manage.py test api_v1`); CI (`.github/workflows/ci.yml`) runs Django checks, migration-drift check, backend tests, and frontend typecheck/lint/build on every push/PR.
+- `seed_dummy_data` is destructive by design: it now requires `--confirm` plus the `SEED_DEMO_PASSWORD` environment variable. Never run it against a real database.
 
 ## Suggested Workflow For Changes
 
@@ -137,8 +151,12 @@ The agent code is in `monitoring/script.py`.
 - `python manage.py migrate`
 - `python manage.py createsuperuser`
 - `python manage.py collectstatic --noinput`
+- `python manage.py test api_v1`
+- `python manage.py makemigrations --check --dry-run`
+- `python manage.py mark_hosts_offline` / `python manage.py cleanup_old_logs`
 - `npm run dev` from `frontend/`
 - `npm run build` from `frontend/`
+- `npx tsc --noEmit` and `npm run lint` from `frontend/`
 
 ## Notes For Future Contributors
 

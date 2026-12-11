@@ -2,12 +2,13 @@
 Wipe layout / faults / resources / lab-assignment data and repopulate with
 rich dummy data for fault reports and resource requests analysis.
 
-Usage:
-    python manage.py seed_dummy_data
+Usage (destructive — wipes nearly every table):
+    SEED_DEMO_PASSWORD=... python manage.py seed_dummy_data --confirm
 
 Only uses three accounts: ChetanAdmin, ChetanIncharge, ChetanAssistant.
 """
 
+import os
 import random
 from datetime import timedelta
 from decimal import Decimal
@@ -22,7 +23,7 @@ from monitoring.models import SystemCurrent, SystemInfo
 from resources.models import ResourceRequest
 from system_layout.models import Lab, LabAssignment, LayoutItem, PrivilegesConfig, System
 
-DEMO_PASSWORD = 'Pass@123'
+DEMO_PASSWORD = os.environ.get('SEED_DEMO_PASSWORD', '')
 
 FAULT_DESCRIPTIONS = {
     'Hardware': [
@@ -98,8 +99,17 @@ RESOURCES = [
 class Command(BaseCommand):
     help = 'Wipe and repopulate layout, faults, resources, and lab assignments with rich dummy data using Chetan accounts.'
 
+    def add_arguments(self, parser):
+        parser.add_argument('--confirm', action='store_true', help='Required: this command deletes almost all data.')
+
     @transaction.atomic
     def handle(self, *args, **options):
+        if not options.get('confirm'):
+            self.stderr.write(self.style.ERROR('Refusing to run without --confirm: this command wipes nearly every table.'))
+            return
+        if not DEMO_PASSWORD:
+            self.stderr.write(self.style.ERROR('Set SEED_DEMO_PASSWORD in the environment (no default credential is shipped).'))
+            return
         rng = random.Random(42)  # deterministic seed → repeatable data
         now = timezone.now()
 

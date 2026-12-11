@@ -1,4 +1,12 @@
+import hashlib
+import hmac
+import logging
+import secrets
+
 from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.hashers import make_password
+from django.core.cache import cache
+from django.db import transaction
 from django.http import JsonResponse
 from django.db.models import Count, Case, When, IntegerField, Q
 from django.utils import timezone
@@ -11,13 +19,46 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.pagination import PageNumberPagination
 
+from .permissions import IsAdministrator
+
+logger = logging.getLogger(__name__)
+
+# ─── Shared helpers (throttling, scope) ──────────────────────────────────────
+
+def _as_str(value):
+    return '' if value is None else str(value).strip()
+
+
+def _rate_limit_exceeded(key, limit, window_seconds):
+    """Cache-backed fixed-window counter. Returns True when over the limit."""
+    try:
+        count = cache.get(key) or 0
+        if count >= limit:
+            return True
+        cache.set(key, count + 1, window_seconds)
+        return False
+    except Exception:
+        return False
+
+
+def _client_ip(request):
+    return getattr(request, 'REMOTE_ADDR', '') or 'unknown'
+
+
+def _bust_user_list_cache():
+    try:
+        cache.delete(USER_LIST_CACHE_KEY)
+    except Exception:
+        pass
+
 from login_manager.models import User
 from system_layout.models import LayoutItem, Lab, System, LabAssignment, PrivilegesConfig, MonitoringConfig, SYSTEM_TYPES
 from faults.models import FaultReport
 from resources.models import ResourceRequest
 from monitoring.models import SystemInfo, SystemCurrent
 from api_v1.models import Notification
-from .services.notifications import create_notifications, admin_user_ids, lab_assistant_ids_for_lab, create_system_alert_if_needed
+from .services.notifications import create_notifications, admin_user_ids, lab_assistant_ids_for_lab
+from .services.uptime import calculate_daily_uptime as _calculate_daily_uptime  # noqa: F401
 
 from .serializers import (
     UserSerializer, UserUpdateSerializer,
@@ -49,6 +90,14 @@ class StandardPagination(PageNumberPagination):
         })
 
 
+def _paginated(request, qs, serialize, page_size=100):
+    """Paginate `qs` (AUD-PERF-005); `serialize(page_objs)` returns list data."""
+    paginator = StandardPagination()
+    paginator.page_size = page_size
+    page = paginator.paginate_queryset(qs, request)
+    return paginator.get_paginated_response(serialize(page))
+
+
 # ─── CSRF Token ──────────────────────────────────────────────────────────────
 
 def get_csrf_token(request):
@@ -63,8 +112,15 @@ class LoginView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        username = request.data.get('username', '').strip()
-        password = request.data.get('password', '')
+        username = _as_str(request.data.get('username', ''))
+        password = request.data.get('password', '') or ''
+        throttle_key = f'login:{_client_ip(request)}:{username.lower()}'
+        try:
+            if (cache.get(throttle_key) or 0) >= 10:
+                logger.warning('auth.login.throttled ip=%s username=%s', _client_ip(request), username)
+                return Response({'detail': 'Too many failed attempts. Try again later.'}, status=429)
+        except Exception:
+            pass
         user = authenticate(request, username=username, password=password)
         if user is None:
             try:
@@ -73,57 +129,28 @@ class LoginView(APIView):
             except User.DoesNotExist:
                 pass
         if user:
+            cache.delete(throttle_key)
             login(request, user)
             return Response({'user': UserSerializer(user).data})
+        try:
+            cache.set(throttle_key, (cache.get(throttle_key) or 0) + 1, 900)
+        except Exception:
+            pass
+        logger.warning('auth.login.failed ip=%s username=%s', _client_ip(request), username)
         return Response({'detail': 'Invalid credentials.'}, status=status.HTTP_401_UNAUTHORIZED)
 
 
 class RegisterView(APIView):
+    """Legacy direct registration is closed: accounts are created only via
+    the OTP-verified signup flow (SignupRequestOTPView/SignupVerifyOTPView),
+    so an email address is always proven before an account exists."""
     permission_classes = [AllowAny]
 
     def post(self, request):
-        from django.core.validators import validate_email
-        from django.core.exceptions import ValidationError as DjangoValidationError
-
-        username = request.data.get('username', '').strip()
-        email = request.data.get('email', '').strip().lower()
-        password = request.data.get('password', '')
-        confirm_password = request.data.get('confirm_password', '')
-
-        errors = {}
-
-        if not username or len(username) < 3:
-            errors['username'] = 'Username must be at least 3 characters.'
-        elif User.objects.filter(username__iexact=username).exists():
-            errors['username'] = 'This username is already taken.'
-
-        if not email:
-            errors['email'] = 'Email is required.'
-        else:
-            try:
-                validate_email(email)
-            except DjangoValidationError:
-                errors['email'] = 'Enter a valid email address.'
-            else:
-                if User.objects.filter(email__iexact=email).exists():
-                    errors['email'] = 'An account with this email already exists.'
-
-        if not password or len(password) < 8:
-            errors['password'] = 'Password must be at least 8 characters.'
-        elif password != confirm_password:
-            errors['confirm_password'] = 'Passwords do not match.'
-
-        if errors:
-            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
-
-        user = User.objects.create_user(
-            username=username,
-            email=email,
-            password=password,
-            role='Students',
+        return Response(
+            {'detail': 'Registration requires email verification. Use the signup OTP flow.'},
+            status=status.HTTP_410_GONE,
         )
-        login(request, user)
-        return Response({'user': UserSerializer(user).data}, status=status.HTTP_201_CREATED)
 
 
 _SIGNUP_OTP_KEY = 'signup_otp_data'
@@ -141,6 +168,49 @@ def _send_otp_email(to_email: str, otp: str, subject: str, body_intro: str):
     send_mail(subject, message, None, [to_email], fail_silently=False)
 
 
+OTP_MAX_ATTEMPTS = 5          # total wrong guesses per email+purpose per window
+OTP_ATTEMPT_WINDOW = 15 * 60  # seconds; re-requesting a code never resets this
+OTP_REQUEST_COOLDOWN = 60     # seconds between OTP requests per email+purpose
+
+
+def _otp_hash(otp):
+    return hashlib.sha256(otp.encode()).hexdigest()
+
+
+def _otp_attempt_key(purpose, email):
+    return f'otp_attempts:{purpose}:{email.lower()}'
+
+
+def _otp_cooldown_key(purpose, email):
+    return f'otp_cooldown:{purpose}:{email.lower()}'
+
+
+def _otp_generate(purpose, email):
+    """Mint a code, honour the per-email cooldown, preserve attempt count."""
+    cooldown_key = _otp_cooldown_key(purpose, email)
+    if cache.get(cooldown_key):
+        return None
+    cache.set(cooldown_key, 1, OTP_REQUEST_COOLDOWN)
+    attempts_key = _otp_attempt_key(purpose, email)
+    if cache.get(attempts_key) is None:
+        cache.set(attempts_key, 0, OTP_ATTEMPT_WINDOW)
+    return f'{secrets.randbelow(900000) + 100000:06d}'
+
+
+def _otp_too_many_attempts(purpose, email):
+    return (cache.get(_otp_attempt_key(purpose, email)) or 0) >= OTP_MAX_ATTEMPTS
+
+
+def _otp_record_failed_attempt(purpose, email):
+    key = _otp_attempt_key(purpose, email)
+    cache.set(key, (cache.get(key) or 0) + 1, OTP_ATTEMPT_WINDOW)
+
+
+def _otp_clear(purpose, email):
+    cache.delete(_otp_attempt_key(purpose, email))
+    cache.delete(_otp_cooldown_key(purpose, email))
+
+
 class SignupRequestOTPView(APIView):
     """Step 1 of OTP-verified signup: validate fields and send OTP to email."""
     permission_classes = [AllowAny]
@@ -149,12 +219,11 @@ class SignupRequestOTPView(APIView):
         from datetime import datetime, timedelta
         from django.core.validators import validate_email as dj_validate_email
         from django.core.exceptions import ValidationError as DjangoValidationError
-        import random
 
-        username = request.data.get('username', '').strip()
-        email = request.data.get('email', '').strip().lower()
-        password = request.data.get('password', '')
-        confirm_password = request.data.get('confirm_password', '')
+        username = _as_str(request.data.get('username', ''))
+        email = _as_str(request.data.get('email', '')).lower()
+        password = request.data.get('password', '') or ''
+        confirm_password = request.data.get('confirm_password', '') or ''
 
         errors = {}
         if not username or len(username) < 3:
@@ -181,16 +250,19 @@ class SignupRequestOTPView(APIView):
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
-        otp = f"{random.randint(100000, 999999):06d}"
+        if _rate_limit_exceeded(f'otp_req_ip:{_client_ip(request)}', 10, 3600):
+            return Response({'detail': 'Too many OTP requests. Try again later.'}, status=429)
+        otp = _otp_generate('signup', email)
+        if otp is None:
+            return Response({'detail': 'Please wait before requesting another code.'}, status=429)
         expiry = (datetime.now() + timedelta(minutes=5)).timestamp()
 
         request.session[_SIGNUP_OTP_KEY] = {
-            'otp': otp,
+            'otp_hash': _otp_hash(otp),
             'username': username,
             'email': email,
-            'password': password,
+            'password_encoded': make_password(password),
             'expires_at': expiry,
-            'attempts': 0,
         }
         request.session.modified = True
 
@@ -201,6 +273,7 @@ class SignupRequestOTPView(APIView):
                 body_intro=f"Hi {username},\n\nYour NexusGrid email verification code is:",
             )
         except Exception:
+            logger.warning('auth.signup_otp.mail_failed email=%s', email)
             del request.session[_SIGNUP_OTP_KEY]
             return Response(
                 {'detail': 'Failed to send OTP email. Please try again.'},
@@ -225,33 +298,30 @@ class SignupVerifyOTPView(APIView):
             del request.session[_SIGNUP_OTP_KEY]
             return Response({'detail': 'OTP has expired. Please request a new one.'}, status=400)
 
-        attempts = otp_data.get('attempts', 0)
-        if attempts >= 5:
+        email = otp_data.get('email', '')
+        if _otp_too_many_attempts('signup', email):
             del request.session[_SIGNUP_OTP_KEY]
-            return Response({'detail': 'Too many failed attempts. Please fill the form again.'}, status=400)
+            logger.warning('auth.signup_otp.too_many_attempts email=%s', email)
+            return Response({'detail': 'Too many failed attempts. Please try again later.'}, status=429)
 
-        submitted_otp = request.data.get('otp', '').strip()
-        if submitted_otp != otp_data['otp']:
-            otp_data['attempts'] = attempts + 1
-            request.session[_SIGNUP_OTP_KEY] = otp_data
-            request.session.modified = True
-            remaining = 5 - otp_data['attempts']
-            return Response({'detail': f'Incorrect OTP. {remaining} attempt(s) remaining.'}, status=400)
+        submitted_otp = _as_str(request.data.get('otp', ''))
+        if not hmac.compare_digest(_otp_hash(submitted_otp), otp_data.get('otp_hash', '')):
+            _otp_record_failed_attempt('signup', email)
+            remaining = OTP_MAX_ATTEMPTS - (cache.get(_otp_attempt_key('signup', email)) or 0)
+            return Response({'detail': f'Incorrect OTP. {max(remaining, 0)} attempt(s) remaining.'}, status=400)
 
-        # OTP correct — create account
+        # OTP correct — create account (same canonical role as the old direct register path)
         try:
-            user = User.objects.create_user(
-                username=otp_data['username'],
-                email=otp_data['email'],
-                password=otp_data['password'],
-                role='No Roles',
-            )
+            user = User(username=otp_data['username'], email=otp_data['email'], role='Students')
+            user.password = otp_data['password_encoded']
+            user.save()
         except Exception:
-            # Rare race condition if username/email was taken between steps
+            logger.warning('auth.signup_otp.create_failed email=%s', email)
             del request.session[_SIGNUP_OTP_KEY]
             return Response({'detail': 'Account could not be created. The username or email may already be taken.'}, status=400)
 
         del request.session[_SIGNUP_OTP_KEY]
+        _otp_clear('signup', email)
         login(request, user)
         return Response({'user': UserSerializer(user).data}, status=status.HTTP_201_CREATED)
 
@@ -264,9 +334,8 @@ class ForgotPasswordRequestView(APIView):
         from datetime import datetime, timedelta
         from django.core.validators import validate_email as dj_validate_email
         from django.core.exceptions import ValidationError as DjangoValidationError
-        import random
 
-        email = request.data.get('email', '').strip().lower()
+        email = _as_str(request.data.get('email', '')).lower()
         if not email:
             return Response({'email': 'Email is required.'}, status=400)
         try:
@@ -280,14 +349,18 @@ class ForgotPasswordRequestView(APIView):
             # Don't reveal whether email exists — generic message
             return Response({'detail': 'OTP sent to your email address if an account exists.'})
 
-        otp = f"{random.randint(100000, 999999):06d}"
+        if _rate_limit_exceeded(f'otp_req_ip:{_client_ip(request)}', 10, 3600):
+            return Response({'detail': 'Too many OTP requests. Try again later.'}, status=429)
+        otp = _otp_generate('forgot', email)
+        if otp is None:
+            return Response({'detail': 'Please wait before requesting another code.'}, status=429)
         expiry = (datetime.now() + timedelta(minutes=5)).timestamp()
 
         request.session[_FORGOT_OTP_KEY] = {
-            'otp': otp,
+            'otp_hash': _otp_hash(otp),
+            'email': user.email,
             'user_id': user.pk,
             'expires_at': expiry,
-            'attempts': 0,
         }
         request.session.modified = True
 
@@ -319,21 +392,20 @@ class ForgotPasswordVerifyView(APIView):
             del request.session[_FORGOT_OTP_KEY]
             return Response({'detail': 'OTP has expired. Please request a new one.'}, status=400)
 
-        attempts = otp_data.get('attempts', 0)
-        if attempts >= 5:
+        email = otp_data.get('email', '')
+        if _otp_too_many_attempts('forgot', email):
             del request.session[_FORGOT_OTP_KEY]
-            return Response({'detail': 'Too many failed attempts. Please request a new OTP.'}, status=400)
+            logger.warning('auth.forgot_otp.too_many_attempts email=%s', email)
+            return Response({'detail': 'Too many failed attempts. Please try again later.'}, status=429)
 
-        submitted_otp = request.data.get('otp', '').strip()
-        new_password = request.data.get('new_password', '')
-        confirm_password = request.data.get('confirm_password', '')
+        submitted_otp = _as_str(request.data.get('otp', ''))
+        new_password = request.data.get('new_password', '') or ''
+        confirm_password = request.data.get('confirm_password', '') or ''
 
-        if submitted_otp != otp_data['otp']:
-            otp_data['attempts'] = attempts + 1
-            request.session[_FORGOT_OTP_KEY] = otp_data
-            request.session.modified = True
-            remaining = 5 - otp_data['attempts']
-            return Response({'detail': f'Incorrect OTP. {remaining} attempt(s) remaining.'}, status=400)
+        if not hmac.compare_digest(_otp_hash(submitted_otp), otp_data.get('otp_hash', '')):
+            _otp_record_failed_attempt('forgot', email)
+            remaining = OTP_MAX_ATTEMPTS - (cache.get(_otp_attempt_key('forgot', email)) or 0)
+            return Response({'detail': f'Incorrect OTP. {max(remaining, 0)} attempt(s) remaining.'}, status=400)
 
         if not new_password or len(new_password) < 8:
             return Response({'new_password': 'Password must be at least 8 characters.'}, status=400)
@@ -349,6 +421,7 @@ class ForgotPasswordVerifyView(APIView):
         user.set_password(new_password)
         user.save()
         del request.session[_FORGOT_OTP_KEY]
+        _otp_clear('forgot', email)
         return Response({'detail': 'Password reset successfully. You can now log in.'})
 
 
@@ -451,6 +524,26 @@ def _assigned_lab_ids(user):
     )
 
 
+def _can_access_lab(user, lab_id):
+    """Admins: any lab. Assigned Inc/Asst: their labs only. Others: no lab scope."""
+    if getattr(user, 'role', None) == 'Administrator':
+        return True
+    if getattr(user, 'role', None) in ('Lab Incharge', 'Lab Assistant'):
+        return lab_id is not None and lab_id in _assigned_lab_ids(user)
+    return False
+
+
+def _can_access_item(user, item):
+    """Layout visibility for detail reads/writes (Inc/Asst restricted to assigned subtree)."""
+    if getattr(user, 'role', None) in ('Lab Incharge', 'Lab Assistant'):
+        return item.id in _get_restricted_item_ids(user) if item else False
+    return True
+
+
+def _forbidden_scope():
+    return Response({'detail': 'This item is outside your assigned labs.'}, status=403)
+
+
 def _notify_admins_layout_change(user, action, item):
     """Lab Assistant layout edits are applied immediately but flagged to admins for validation."""
     if user.role != 'Lab Assistant':
@@ -502,7 +595,7 @@ class LayoutItemsView(APIView):
     def get(self, request):
         parent_id = request.GET.get('parent_id')
         parent_id = int(parent_id) if parent_id and parent_id.isdigit() else None
-        qs = LayoutItem.objects.select_related('system', 'lab')
+        qs = LayoutItem.objects.select_related('system', 'lab', 'parent')
 
         user = request.user
         if user.role in ('Lab Incharge', 'Lab Assistant'):
@@ -535,7 +628,10 @@ class LayoutItemsView(APIView):
         ser = LayoutItemCreateSerializer(data=request.data)
         if not ser.is_valid():
             return Response(ser.errors, status=400)
-        from django.db import transaction
+        if request.user.role == 'Lab Assistant':
+            parent = ser.validated_data.get('parent')
+            if parent is None or parent.id not in _get_restricted_item_ids(request.user):
+                return _forbidden_scope()
         with transaction.atomic():
             item = ser.save()
             if item.item_type == 'room':
@@ -580,14 +676,17 @@ class LayoutItemDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, pk):
-        item = get_object_or_404(LayoutItem.objects.select_related('system', 'lab'), pk=pk)
+        item = get_object_or_404(LayoutItem.objects.select_related('system', 'lab', 'parent'), pk=pk)
+        if not _can_access_item(request.user, item):
+            return _forbidden_scope()
         return Response(LayoutItemSerializer(item, context=_layout_serializer_context()).data)
 
     def patch(self, request, pk):
-        from django.db import transaction
         if request.user.role not in ('Administrator', 'Lab Assistant'):
             return Response({'detail': 'You do not have permission to edit the layout.'}, status=403)
         item = get_object_or_404(LayoutItem, pk=pk)
+        if request.user.role == 'Lab Assistant' and not _can_access_item(request.user, item):
+            return _forbidden_scope()
         ser = LayoutItemUpdateSerializer(item, data=request.data, partial=True)
         if not ser.is_valid():
             return Response(ser.errors, status=400)
@@ -614,18 +713,27 @@ class LayoutItemDetailView(APIView):
         if request.user.role not in ('Administrator', 'Lab Assistant'):
             return Response({'detail': 'You do not have permission to edit the layout.'}, status=403)
         item = get_object_or_404(LayoutItem, pk=pk)
-
-        # If this layout item has an associated System, remove its monitoring
-        # records (SystemCurrent + SystemInfo) so stale data doesn't linger.
-        if item.item_type in SYSTEM_TYPES:
-            system = getattr(item, 'system', None)
-            if system and system.host_name:
-                hostname_key = system.host_name.strip().lower()
-                SystemCurrent.objects.filter(hostname_key=hostname_key).delete()
-                SystemInfo.objects.filter(hostname__iexact=system.host_name.strip()).delete()
-
-        _notify_admins_layout_change(request.user, 'change (deleted)', item)
-        item.delete()
+        if request.user.role == 'Lab Assistant' and not _can_access_item(request.user, item):
+            return _forbidden_scope()
+        # Blast-radius guard (AUD-DATA-002): never cascade-delete a subtree silently.
+        child_count = item.children.count()
+        if child_count and _as_str(request.query_params.get('force', '')) != 'true':
+            return Response(
+                {'detail': f'This item has {child_count} direct child item(s). Pass ?force=true to delete the whole subtree.'},
+                status=400,
+            )
+        item_snapshot = item
+        with transaction.atomic():
+            # If this layout item has an associated System, remove its monitoring
+            # records (SystemCurrent + SystemInfo) so stale data doesn't linger.
+            if item.item_type in SYSTEM_TYPES:
+                system = getattr(item, 'system', None)
+                if system and system.host_name:
+                    hostname_key = system.host_name.strip().lower()
+                    SystemCurrent.objects.filter(hostname_key=hostname_key).delete()
+                    SystemInfo.objects.filter(hostname__iexact=system.host_name.strip()).delete()
+            item.delete()
+        transaction.on_commit(lambda: _notify_admins_layout_change(request.user, 'change (deleted)', item_snapshot))
         return Response(status=204)
 
 
@@ -638,6 +746,9 @@ class LayoutBreadcrumbView(APIView):
         crumbs = LayoutItem.get_breadcrumb(pk)
         if not crumbs:
             return Response({'detail': 'Not found.'}, status=404)
+        if request.user.role in ('Lab Incharge', 'Lab Assistant'):
+            if pk not in _get_restricted_item_ids(request.user):
+                return _forbidden_scope()
         return Response(
             [{'id': a.id, 'name': a.name, 'item_type': a.item_type} for a in crumbs]
         )
@@ -648,12 +759,19 @@ class SystemDetailView(APIView):
 
     def get(self, request, pk):
         system = get_object_or_404(System.objects.select_related('layout_item', 'lab', 'updated_by'), pk=pk)
+        if request.user.role in ('Lab Incharge', 'Lab Assistant') and not (
+            _can_access_lab(request.user, system.lab_id)
+            or (system.layout_item_id and _can_access_item(request.user, system.layout_item))
+        ):
+            return _forbidden_scope()
         return Response(SystemSerializer(system).data)
 
     def patch(self, request, pk):
         if request.user.role not in ('Administrator', 'Lab Assistant'):
             return Response({'detail': 'You do not have permission to update system status.'}, status=403)
         system = get_object_or_404(System, pk=pk)
+        if request.user.role == 'Lab Assistant' and not _can_access_lab(request.user, system.lab_id):
+            return _forbidden_scope()
         new_status = request.data.get('status')
         if new_status and new_status not in dict(System.STATUS_CHOICES):
             return Response({'detail': 'Invalid status.'}, status=400)
@@ -675,7 +793,9 @@ class LabListView(APIView):
             .prefetch_related('instructors', 'assistants', 'assignments__user')
             .annotate(systems_count=Count('system', distinct=True))
         )
-        return Response(LabSerializer(labs, many=True).data)
+        if request.user.role in ('Lab Incharge', 'Lab Assistant'):
+            labs = labs.filter(id__in=_assigned_lab_ids(request.user))
+        return _paginated(request, labs, lambda page: LabSerializer(page, many=True).data)
 
 
 class LabDetailView(APIView):
@@ -689,12 +809,16 @@ class LabDetailView(APIView):
             .annotate(systems_count=Count('system', distinct=True)),
             pk=pk,
         )
+        if request.user.role in ('Lab Incharge', 'Lab Assistant') and not _can_access_lab(request.user, lab.id):
+            return _forbidden_scope()
         return Response(LabSerializer(lab).data)
 
     def patch(self, request, pk):
         if request.user.role not in ('Administrator', 'Lab Assistant'):
             return Response({'detail': 'You do not have permission to edit labs.'}, status=403)
         lab = get_object_or_404(Lab, pk=pk)
+        if request.user.role == 'Lab Assistant' and not _can_access_lab(request.user, lab.id):
+            return _forbidden_scope()
         ser = LabUpdateSerializer(lab, data=request.data, partial=True)
         if not ser.is_valid():
             return Response(ser.errors, status=400)
@@ -704,6 +828,21 @@ class LabDetailView(APIView):
 
 
 # ─── Faults ──────────────────────────────────────────────────────────────────
+
+FAULT_TRANSITIONS = {
+    'unaddressed': {'in-progress', 'scheduled', 'resolved', 'ignored'},
+    'in-progress': {'scheduled', 'resolved', 'ignored'},
+    'scheduled': {'in-progress', 'resolved', 'ignored'},
+    'resolved': {'in-progress', 'unaddressed'},
+    'ignored': {'unaddressed', 'in-progress'},
+}
+
+RESOURCE_TRANSITIONS = {
+    'Pending': {'Fulfilled', 'Denied'},
+    'Fulfilled': {'Pending', 'Denied'},
+    'Denied': {'Pending'},
+}
+
 
 class FaultListView(APIView):
     permission_classes = [IsAuthenticated]
@@ -760,28 +899,26 @@ class FaultListView(APIView):
         ser = FaultReportCreateSerializer(data=request.data, context={'request': request})
         if not ser.is_valid():
             return Response(ser.errors, status=400)
-        fault = ser.save()
-
-        # Notify: the active lab assistant for the PC's lab + the requester themselves
-        lab_id = fault.system_name.lab_id
-        lab_name = fault.system_name.lab.lab_name if fault.system_name.lab else 'Unknown Lab'
-        assistant_ids = lab_assistant_ids_for_lab(lab_id)
-
-        recipient_set = set(assistant_ids)
-        recipient_set.add(request.user.id)
-        recipients = list(recipient_set)
-
-        create_notifications(
-            recipient_ids=recipients,
-            message=(
-                f"{request.user.username} reported a {fault.fault_type} fault on "
-                f"{fault.system_name.host_name} ({lab_name}). Risk level: {fault.risk_factor}/5."
-            ),
-            related_to='fault_report',
-            related_id=fault.fault_id,
-            target_url=f'/app/faults?highlight={fault.fault_id}',
-            created_by_id=request.user.id,
-        )
+        if request.user.role == 'Lab Assistant' and not _can_access_lab(request.user, ser.validated_data['system_name'].lab_id):
+            return _forbidden_scope()
+        with transaction.atomic():
+            fault = ser.save()
+            lab_id = fault.system_name.lab_id
+            lab_name = fault.system_name.lab.lab_name if fault.system_name.lab else 'Unknown Lab'
+            assistant_ids = lab_assistant_ids_for_lab(lab_id)
+            recipient_set = set(assistant_ids)
+            recipient_set.add(request.user.id)
+            create_notifications(
+                recipient_ids=list(recipient_set),
+                message=(
+                    f"{request.user.username} reported a {fault.fault_type} fault on "
+                    f"{fault.system_name.host_name} ({lab_name}). Risk level: {fault.risk_factor}/5."
+                ),
+                related_to='fault_report',
+                related_id=fault.fault_id,
+                target_url=f'/app/faults?highlight={fault.fault_id}',
+                created_by_id=request.user.id,
+            )
 
         return Response(FaultReportSerializer(fault).data, status=201)
 
@@ -794,6 +931,12 @@ class FaultDetailView(APIView):
             FaultReport.objects.select_related('system_name', 'system_name__lab', 'reported_by', 'resolved_by'),
             pk=pk,
         )
+        user = request.user
+        if user.role == 'Lab Assistant':
+            if not (_can_access_lab(user, fault.system_name.lab_id) or fault.reported_by_id == user.id):
+                return _forbidden_scope()
+        elif user.role != 'Administrator' and fault.reported_by_id != user.id:
+            return _forbidden_scope()
         return Response(FaultReportSerializer(fault).data)
 
     def patch(self, request, pk):
@@ -804,11 +947,18 @@ class FaultDetailView(APIView):
         if user.role == 'Lab Incharge':
             if fault.reported_by_id != user.id:
                 return Response({'detail': 'You can only edit your own fault reports.'}, status=403)
+            if fault.status == 'resolved':
+                return Response({'detail': 'Resolved faults cannot be edited by the reporter.'}, status=400)
             update_fields = []
             if 'description' in request.data:
-                fault.description = request.data['description']
+                desc = request.data['description']
+                if not isinstance(desc, str) or not desc.strip():
+                    return Response({'description': 'Description must be a non-empty string.'}, status=400)
+                fault.description = desc
                 update_fields.append('description')
             if 'fault_type' in request.data:
+                if request.data['fault_type'] not in dict(FaultReport.FAULT_CHOICES):
+                    return Response({'fault_type': 'Invalid fault type.'}, status=400)
                 fault.fault_type = request.data['fault_type']
                 update_fields.append('fault_type')
             if update_fields:
@@ -819,6 +969,8 @@ class FaultDetailView(APIView):
         # Only assistants (fault handlers) can update fault status — admins observe, not resolve.
         if user.role != 'Lab Assistant':
             return Response({'detail': 'Only Lab Assistants can update fault status.'}, status=403)
+        if not _can_access_lab(user, fault.system_name.lab_id):
+            return _forbidden_scope()
 
         old_status = fault.status
         ser = FaultStatusUpdateSerializer(data=request.data)
@@ -826,23 +978,33 @@ class FaultDetailView(APIView):
             return Response(ser.errors, status=400)
         new_status = ser.validated_data['status']
         resolution_summary = ser.validated_data.get('resolution_summary', '')
+        if new_status != old_status and new_status not in FAULT_TRANSITIONS.get(old_status, set()):
+            return Response({'detail': f'Cannot move a fault from {old_status} to {new_status}.'}, status=400)
         fault.status = new_status
         update_fields = ['status']
-        # Assistant sets risk_factor when updating status
+        # Assistant sets risk_factor when updating status — invalid values are rejected, not ignored.
         if 'risk_factor' in request.data:
             try:
                 rf = int(request.data['risk_factor'])
-                if 1 <= rf <= 5:
-                    fault.risk_factor = rf
-                    update_fields.append('risk_factor')
             except (TypeError, ValueError):
-                pass
-        if new_status == 'resolved' and resolution_summary:
-            fault.resolution_summary = resolution_summary
+                return Response({'risk_factor': 'risk_factor must be an integer 1-5.'}, status=400)
+            if not 1 <= rf <= 5:
+                return Response({'risk_factor': 'risk_factor must be between 1 and 5.'}, status=400)
+            fault.risk_factor = rf
+            update_fields.append('risk_factor')
+        if new_status == 'resolved':
+            fault.resolution_summary = resolution_summary or fault.resolution_summary
             fault.resolved_by = user
             fault.resolved_at = timezone.now()
             update_fields += ['resolution_summary', 'resolved_by', 'resolved_at']
-        fault.save(update_fields=update_fields)
+        elif old_status == 'resolved' and new_status != 'resolved':
+            # Leaving the terminal state clears stale resolver metadata.
+            fault.resolution_summary = ''
+            fault.resolved_by = None
+            fault.resolved_at = None
+            update_fields += ['resolution_summary', 'resolved_by', 'resolved_at']
+        with transaction.atomic():
+            fault.save(update_fields=update_fields)
         fault.refresh_from_db()
 
         if old_status != new_status:
@@ -941,34 +1103,45 @@ class ResourceListView(APIView):
         ser = ResourceCreateSerializer(data=request.data, context={'request': request})
         if not ser.is_valid():
             return Response(ser.errors, status=400)
-        res = ser.save()
-
-        # Notify: the active lab assistant for the PC's lab + the requester themselves
-        lab_id = res.system_name.lab_id
-        lab_name = res.system_name.lab.lab_name if res.system_name.lab else 'Unknown Lab'
-        assistant_ids = lab_assistant_ids_for_lab(lab_id)
-
-        recipient_set = set(assistant_ids)
-        recipient_set.add(request.user.id)
-        recipients = list(recipient_set)
-
-        create_notifications(
-            recipient_ids=recipients,
-            message=(
-                f"{request.user.username} requested '{res.resource_name}' "
-                f"(qty: {res.quantity}) for {res.system_name.host_name} ({lab_name})."
-            ),
-            related_to='resource_request',
-            related_id=res.resource_id,
-            target_url=f'/app/resources?highlight={res.resource_id}',
-            created_by_id=request.user.id,
-        )
+        if request.user.role == 'Lab Assistant' and not _can_access_lab(request.user, ser.validated_data['system_name'].lab_id):
+            return _forbidden_scope()
+        with transaction.atomic():
+            res = ser.save()
+            lab_id = res.system_name.lab_id
+            lab_name = res.system_name.lab.lab_name if res.system_name.lab else 'Unknown Lab'
+            assistant_ids = lab_assistant_ids_for_lab(lab_id)
+            recipient_set = set(assistant_ids)
+            recipient_set.add(request.user.id)
+            create_notifications(
+                recipient_ids=list(recipient_set),
+                message=(
+                    f"{request.user.username} requested '{res.resource_name}' "
+                    f"(qty: {res.quantity}) for {res.system_name.host_name} ({lab_name})."
+                ),
+                related_to='resource_request',
+                related_id=res.resource_id,
+                target_url=f'/app/resources?highlight={res.resource_id}',
+                created_by_id=request.user.id,
+            )
 
         return Response(ResourceRequestSerializer(res).data, status=201)
 
 
 class ResourceDetailView(APIView):
     permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        resource = get_object_or_404(
+            ResourceRequest.objects.select_related('system_name', 'system_name__lab', 'requested_by', 'provided_by'),
+            pk=pk,
+        )
+        user = request.user
+        if user.role == 'Lab Assistant':
+            if not (_can_access_lab(user, resource.system_name.lab_id) or resource.requested_by_id == user.id):
+                return _forbidden_scope()
+        elif user.role != 'Administrator' and resource.requested_by_id != user.id:
+            return _forbidden_scope()
+        return Response(ResourceRequestSerializer(resource).data)
 
     def patch(self, request, pk):
         resource = get_object_or_404(ResourceRequest, pk=pk)
@@ -978,15 +1151,24 @@ class ResourceDetailView(APIView):
         if user.role == 'Lab Incharge':
             if resource.requested_by_id != user.id:
                 return Response({'detail': 'You can only edit your own resource requests.'}, status=403)
+            if resource.status in ('Fulfilled', 'Denied'):
+                return Response({'detail': 'Completed requests cannot be edited by the requester.'}, status=400)
             update_fields = []
-            if 'description' in request.data:
-                resource.description = request.data['description']
-                update_fields.append('description')
-            if 'resource_name' in request.data:
-                resource.resource_name = request.data['resource_name']
-                update_fields.append('resource_name')
+            for field in ('description', 'resource_name'):
+                if field in request.data:
+                    value = request.data[field]
+                    if not isinstance(value, str) or not value.strip():
+                        return Response({field: 'Must be a non-empty string.'}, status=400)
+                    setattr(resource, field, value)
+                    update_fields.append(field)
             if 'quantity' in request.data:
-                resource.quantity = request.data['quantity']
+                try:
+                    qty = int(request.data['quantity'])
+                except (TypeError, ValueError):
+                    return Response({'quantity': 'Must be a positive integer.'}, status=400)
+                if qty < 1:
+                    return Response({'quantity': 'Must be at least 1.'}, status=400)
+                resource.quantity = qty
                 update_fields.append('quantity')
             if update_fields:
                 resource.save(update_fields=update_fields)
@@ -996,6 +1178,8 @@ class ResourceDetailView(APIView):
         # Admin takes final decisions; assistants may fulfil/modify (admins are notified to validate).
         if user.role not in ('Administrator', 'Lab Assistant'):
             return Response({'detail': 'You do not have permission to update resource requests.'}, status=403)
+        if user.role == 'Lab Assistant' and not _can_access_lab(user, resource.system_name.lab_id):
+            return _forbidden_scope()
 
         old_status = resource.status
         ser = ResourceStatusUpdateSerializer(data=request.data)
@@ -1003,6 +1187,8 @@ class ResourceDetailView(APIView):
             return Response(ser.errors, status=400)
         new_status = ser.validated_data['status']
         provision_summary = ser.validated_data.get('provision_summary', '')
+        if new_status != old_status and new_status not in RESOURCE_TRANSITIONS.get(old_status, set()):
+            return Response({'detail': f'Cannot move a resource request from {old_status} to {new_status}.'}, status=400)
         resource.status = new_status
         update_fields = ['status']
         if 'cost' in ser.validated_data:
@@ -1011,12 +1197,18 @@ class ResourceDetailView(APIView):
         if 'quantity' in ser.validated_data:
             resource.quantity = ser.validated_data['quantity']
             update_fields.append('quantity')
-        if new_status == 'Fulfilled' and provision_summary:
-            resource.provision_summary = provision_summary
+        if new_status == 'Fulfilled':
+            resource.provision_summary = provision_summary or resource.provision_summary
             resource.provided_by = user
             resource.provided_at = timezone.now()
             update_fields += ['provision_summary', 'provided_by', 'provided_at']
-        resource.save(update_fields=update_fields)
+        elif old_status == 'Fulfilled' and new_status != 'Fulfilled':
+            resource.provision_summary = ''
+            resource.provided_by = None
+            resource.provided_at = None
+            update_fields += ['provision_summary', 'provided_by', 'provided_at']
+        with transaction.atomic():
+            resource.save(update_fields=update_fields)
 
         resource.refresh_from_db()
 
@@ -1120,8 +1312,8 @@ class ReportsView(APIView):
 
     def get(self, request):
         from .services.metrics import get_report_metrics
-        if request.user.role == 'Lab Incharge':
-            return Response({'detail': 'Reports are not available for Lab Incharge.'}, status=403)
+        if request.user.role not in ('Administrator', 'Lab Assistant'):
+            return Response({'detail': 'Reports are not available for your role.'}, status=403)
         lab_ids = _resolve_report_lab_scope(request.user, request.GET)
         start_date = request.GET.get('start_date', '').strip() or None
         end_date = request.GET.get('end_date', '').strip() or None
@@ -1134,8 +1326,8 @@ class ReportsDetailView(APIView):
     def get(self, request):
         from datetime import datetime as _dt
 
-        if request.user.role == 'Lab Incharge':
-            return Response({'detail': 'Reports are not available for Lab Incharge.'}, status=403)
+        if request.user.role not in ('Administrator', 'Lab Assistant'):
+            return Response({'detail': 'Reports are not available for your role.'}, status=403)
         lab_ids = _resolve_report_lab_scope(request.user, request.GET)
 
         # Parse optional date range
@@ -1198,6 +1390,16 @@ class ReportsDetailView(APIView):
         if end_date:
             faults_qs = faults_qs.filter(reported_at__date__lte=end_date)
             resources_qs = resources_qs.filter(requested_at__date__lte=end_date)
+
+        # Bound the payload (AUD-DOS-004): ?limit= clamps every list, max 1000.
+        try:
+            _limit = int(request.GET.get('limit', '1000'))
+        except (TypeError, ValueError):
+            _limit = 1000
+        _limit = max(1, min(_limit, 1000))
+        systems_qs = systems_qs[:_limit]
+        faults_qs = faults_qs[:_limit]
+        resources_qs = resources_qs[:_limit]
 
         def _location(lab):
             room = getattr(lab, 'layout_item', None)
@@ -1735,6 +1937,18 @@ MONITORING_CACHE_KEY = 'monitoring_latest_v1'
 MONITORING_CACHE_TTL = 30  # seconds — matches the frontend 30s polling interval
 
 
+def _monitoring_forbidden(request, item, system):
+    """Telemetry is staff-only; Inc/Asst are limited to their assigned labs (AUD-SEC-012)."""
+    user = request.user
+    if user.role not in ('Administrator', 'Lab Incharge', 'Lab Assistant'):
+        return Response({'detail': 'Monitoring is not available for your role.'}, status=403)
+    if user.role in ('Lab Incharge', 'Lab Assistant'):
+        lab_id = system.lab_id if system else None
+        if not (_can_access_lab(user, lab_id) or _can_access_item(user, item)):
+            return _forbidden_scope()
+    return None
+
+
 class MonitoringView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -1746,6 +1960,9 @@ class MonitoringView(APIView):
                 pk=int(item_id),
             )
             system = getattr(item, 'system', None)
+            denied = _monitoring_forbidden(request, item, system)
+            if denied:
+                return denied
             hostname = (system.host_name if system else item.name) or ''
             hostname = hostname.strip()
             if not hostname:
@@ -1763,19 +1980,15 @@ class MonitoringView(APIView):
                 )
             if not info:
                 return Response({'detail': 'No monitoring data for this host.'}, status=404)
-            create_system_alert_if_needed(
-                hostname=info.hostname,
-                memory_usage_percent=info.memory_usage_percent,
-            )
+            # Alerts are evaluated at ingest time, never as a GET side-effect (AUD-BUG-007).
             return Response(SystemInfoSerializer(info).data)
 
-        # Fleet-wide monitoring list is restricted to admins and assistants.
-        # (Per-item monitoring above stays open so the QR / system-detail flow works for everyone.)
-        if request.user.role not in ('Administrator', 'Lab Assistant'):
+        # Fleet-wide monitoring list is staff-only; Inc/Asst see assigned labs only.
+        if request.user.role not in ('Administrator', 'Lab Incharge', 'Lab Assistant'):
             return Response({'detail': 'Monitoring is not available for your role.'}, status=403)
 
         from django.core.cache import cache
-        is_assistant = request.user.role == 'Lab Assistant'
+        is_assistant = request.user.role in ('Lab Incharge', 'Lab Assistant')
         cache_key = MONITORING_CACHE_KEY if not is_assistant else None
         if cache_key:
             cached = cache.get(cache_key)
@@ -1798,11 +2011,6 @@ class MonitoringView(APIView):
             }
             systems = [s for s in systems if (s.hostname or '').strip().lower() in assigned_hostnames]
 
-        for info in systems:
-            create_system_alert_if_needed(
-                hostname=info.hostname,
-                memory_usage_percent=info.memory_usage_percent,
-            )
         data = {'systems': SystemInfoSerializer(systems, many=True).data}
         if cache_key:
             cache.set(cache_key, data, MONITORING_CACHE_TTL)
@@ -1833,11 +2041,17 @@ class NotificationListView(APIView):
         if not ser.is_valid():
             return Response(ser.errors, status=400)
 
+        if _rate_limit_exceeded(f'notify_broadcast:{request.user.id}', 5, 60):
+            return Response({'detail': 'Too many broadcasts. Try again later.'}, status=429)
         payload = ser.validated_data
         if payload.get('send_to_all'):
             recipient_ids = list(User.objects.values_list('id', flat=True))
         else:
             recipient_ids = payload.get('recipient_ids', [])
+            existing_ids = set(User.objects.filter(id__in=recipient_ids).values_list('id', flat=True))
+            missing = [rid for rid in recipient_ids if rid not in existing_ids]
+            if missing:
+                return Response({'detail': f'Unknown recipient id(s): {missing}'}, status=400)
 
         create_notifications(
             recipient_ids=recipient_ids,
@@ -1898,6 +2112,9 @@ class MonitoringHistoryView(APIView):
             pk=int(item_id),
         )
         system = getattr(item, 'system', None)
+        denied = _monitoring_forbidden(request, item, system)
+        if denied:
+            return denied
         hostname = (system.host_name if system else item.name) or ''
         hostname = hostname.strip()
         if not hostname:
@@ -1950,6 +2167,9 @@ class UptimeMonthlyView(APIView):
             pk=int(item_id),
         )
         system = getattr(item, 'system', None)
+        denied = _monitoring_forbidden(request, item, system)
+        if denied:
+            return denied
         hostname = (system.host_name if system else item.name) or ''
         hostname = hostname.strip()
         if not hostname:
@@ -2051,36 +2271,38 @@ USER_LIST_CACHE_TTL = 60 * 5  # 5 minutes
 
 
 class UserListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdministrator]
 
     def get(self, request):
         from django.core.cache import cache
         role = request.GET.get('role', '').strip()
+        base_qs = User.objects.prefetch_related('lab_assignments__lab')
+        # Envelope pagination on request (?page=/?page_size=); legacy bare
+        # array retained for existing admin screens (AUD-PERF-005).
+        if 'page' in request.GET or 'page_size' in request.GET:
+            qs = base_qs.filter(role=role) if role else base_qs.all()
+            return _paginated(request, qs.order_by('username'), lambda page: UserSerializer(page, many=True).data)
         # Skip cache when filtering by role
         if role:
-            users = User.objects.filter(role=role)
+            users = base_qs.filter(role=role)
             return Response(UserSerializer(users, many=True).data)
         cached = cache.get(USER_LIST_CACHE_KEY)
         if cached is not None:
             return Response(cached)
-        users = User.objects.all()
-        data = UserSerializer(users, many=True).data
+        data = UserSerializer(base_qs.all(), many=True).data
         cache.set(USER_LIST_CACHE_KEY, data, USER_LIST_CACHE_TTL)
         return Response(data)
 
 
 class AdminCreateUserView(APIView):
     """Admin creates a pre-configured account (role set) and shares credentials manually."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdministrator]
 
     def post(self, request):
         from django.core.validators import validate_email
         from django.core.exceptions import ValidationError as DjangoValidationError
 
-        if request.user.role != 'Administrator':
-            return Response({'detail': 'Admin only.'}, status=403)
-
-        username = request.data.get('username', '').strip()
+        username = _as_str(request.data.get('username', ''))
         email = request.data.get('email', '').strip().lower()
         password = request.data.get('password', '')
         role = request.data.get('role', 'No Roles')
@@ -2116,27 +2338,21 @@ class AdminCreateUserView(APIView):
 
 
 class UserDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdministrator]
 
     def patch(self, request, pk):
-        if request.user.role != 'Administrator':
-            return Response({'detail': 'Admin only.'}, status=403)
         user = get_object_or_404(User, pk=pk)
         old_role = user.role
         ser = UserUpdateSerializer(user, data=request.data, partial=True)
         if not ser.is_valid():
             return Response(ser.errors, status=400)
-        ser.save()
-
-        # If role changed away from an assignable role, revoke all lab assignments
-        new_role = user.role
         revoked_count = 0
-        if old_role != new_role and old_role in ('Lab Incharge', 'Lab Assistant'):
-            revoked_count = LabAssignment.objects.filter(user=user).count()
-            LabAssignment.objects.filter(user=user).delete()
-
-        # Bust the cached user list
-        from django.core.cache import cache
+        with transaction.atomic():
+            ser.save()
+            new_role = user.role
+            if old_role != new_role and old_role in ('Lab Incharge', 'Lab Assistant'):
+                revoked_count = LabAssignment.objects.filter(user=user).count()
+                LabAssignment.objects.filter(user=user).delete()
         cache.delete(USER_LIST_CACHE_KEY)
         data = UserSerializer(user).data
         data['revoked_assignments'] = revoked_count
@@ -2144,18 +2360,15 @@ class UserDetailView(APIView):
 
     def delete(self, request, pk):
         """Admin deletes a user account."""
-        if request.user.role != 'Administrator':
-            return Response({'detail': 'Admin only.'}, status=403)
         user = get_object_or_404(User, pk=pk)
         if user.pk == request.user.pk:
             return Response({'detail': 'You cannot delete your own account.'}, status=400)
         if user.is_superuser and not request.user.is_superuser:
             return Response({'detail': 'Only a superuser can delete another superuser.'}, status=403)
         username = user.username
-        # Revoke lab assignments first (explicit; CASCADE would also cover this)
-        LabAssignment.objects.filter(user=user).delete()
-        user.delete()
-        from django.core.cache import cache
+        with transaction.atomic():
+            LabAssignment.objects.filter(user=user).delete()
+            user.delete()
         cache.delete(USER_LIST_CACHE_KEY)
         # 200 not 204 — clients need the body for toast messaging
         return Response({'detail': f'User "{username}" deleted.'})
@@ -2188,23 +2401,24 @@ class SystemsListView(APIView):
             )
             qs = qs.filter(lab_id__in=assigned_lab_ids)
 
-        data = [
-            {
-                'id': s.id,
-                'unique_code': f'NGSYS-{s.id}',
-                'layout_item_id': s.layout_item_id,
-                'host_name': s.host_name or (s.layout_item.name if s.layout_item else 'Unknown'),
-                'lab_name': s.lab.lab_name if s.lab else None,
-                'lab_id': s.lab_id,
-                'status': s.status,
-            }
-            for s in qs
-        ]
-        return Response(data)
+        def _serialize(page):
+            return [
+                {
+                    'id': s.id,
+                    'unique_code': f'NGSYS-{s.id}',
+                    'layout_item_id': s.layout_item_id,
+                    'host_name': s.host_name or (s.layout_item.name if s.layout_item else 'Unknown'),
+                    'lab_name': s.lab.lab_name if s.lab else None,
+                    'lab_id': s.lab_id,
+                    'status': s.status,
+                }
+                for s in page
+            ]
+        return _paginated(request, qs, _serialize)
 
 
 class UserPrivilegesStatsView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdministrator]
 
     def get(self, request):
         today = timezone.now().date()
@@ -2255,7 +2469,7 @@ class LabAssignmentListView(APIView):
                 .filter(Q(end_date__isnull=True) | Q(end_date__gte=today))
                 .order_by('lab__lab_name')
             )
-            return Response(LabAssignmentSerializer(qs, many=True).data)
+            return _paginated(request, qs, lambda page: LabAssignmentSerializer(page, many=True).data)
 
         if user.role != 'Administrator':
             return Response({'detail': 'Admin only.'}, status=403)
@@ -2264,7 +2478,7 @@ class LabAssignmentListView(APIView):
         qs = LabAssignment.objects.select_related('lab', 'user', 'assigned_by').order_by('-assigned_at')
         if lab_id and lab_id.isdigit():
             qs = qs.filter(lab_id=int(lab_id))
-        return Response(LabAssignmentSerializer(qs, many=True).data)
+        return _paginated(request, qs, lambda page: LabAssignmentSerializer(page, many=True).data)
 
     def post(self, request):
         """Create a new lab assignment (admin only)."""
@@ -2289,47 +2503,53 @@ class LabAssignmentListView(APIView):
                 status=400,
             )
 
-        # Validate against per-lab slot limit for this role (admin-configurable)
-        config = PrivilegesConfig.get_config()
-        today = timezone.now().date()
-        effective_start = start_date or today
-        overlap_qs = LabAssignment.objects.filter(lab=lab, role_type=role_type).filter(
-            Q(start_date__isnull=True) | Q(start_date__lte=(end_date or timezone.datetime.max.date())),
-            Q(end_date__isnull=True)   | Q(end_date__gte=effective_start),
-        )
-        label = 'Lab Incharge' if role_type == LabAssignment.ROLE_INCHARGE else 'Lab Assistant'
-        if overlap_qs.filter(user=user).exists():
-            return Response(
-                {'detail': f'{user.username} is already assigned as {label} for this lab during the selected period.'},
-                status=400,
+        if start_date and end_date and end_date < start_date:
+            return Response({'detail': 'end_date must not be before start_date.'}, status=400)
+
+        with transaction.atomic():
+            _locked = PrivilegesConfig.objects.select_for_update().filter(pk=PrivilegesConfig.get_config().pk).first()
+            # Validate against per-lab slot limit for this role (admin-configurable)
+            config = _locked or PrivilegesConfig.get_config()
+            today = timezone.now().date()
+            effective_start = start_date or today
+            overlap_qs = LabAssignment.objects.filter(lab=lab, role_type=role_type).filter(
+                Q(start_date__isnull=True) | Q(start_date__lte=(end_date or timezone.datetime.max.date())),
+                Q(end_date__isnull=True)   | Q(end_date__gte=effective_start),
             )
-        per_lab_limit = config.max_incharges_per_lab if role_type == LabAssignment.ROLE_INCHARGE else config.max_assistants_per_lab
-        if overlap_qs.count() >= per_lab_limit:
-            return Response(
-                {'detail': f'This lab already has {overlap_qs.count()} active {label}(s) during the selected period (limit: {per_lab_limit}).'},
-                status=400,
-            )
+            label = 'Lab Incharge' if role_type == LabAssignment.ROLE_INCHARGE else 'Lab Assistant'
+            if overlap_qs.filter(user=user).exists():
+                return Response(
+                    {'detail': f'{user.username} is already assigned as {label} for this lab during the selected period.'},
+                    status=400,
+                )
+            per_lab_limit = config.max_incharges_per_lab if role_type == LabAssignment.ROLE_INCHARGE else config.max_assistants_per_lab
+            if overlap_qs.count() >= per_lab_limit:
+                return Response(
+                    {'detail': f'This lab already has {overlap_qs.count()} active {label}(s) during the selected period (limit: {per_lab_limit}).'},
+                    status=400,
+                )
 
-        # Validate per-user concurrent assignment limit
-        limit = config.max_labs_per_incharge if role_type == LabAssignment.ROLE_INCHARGE else config.max_labs_per_assistant
-        concurrent_count = LabAssignment.objects.filter(user=user, role_type=role_type).filter(
-            Q(start_date__isnull=True) | Q(start_date__lte=(end_date or timezone.datetime.max.date())),
-            Q(end_date__isnull=True)   | Q(end_date__gte=effective_start),
-        ).count()
-        if concurrent_count >= limit:
-            return Response(
-                {'detail': f'This user already has {concurrent_count} concurrent assignment(s) (limit: {limit}).'},
-                status=400,
-            )
+            # Validate per-user concurrent assignment limit
+            limit = config.max_labs_per_incharge if role_type == LabAssignment.ROLE_INCHARGE else config.max_labs_per_assistant
+            concurrent_count = LabAssignment.objects.filter(user=user, role_type=role_type).filter(
+                Q(start_date__isnull=True) | Q(start_date__lte=(end_date or timezone.datetime.max.date())),
+                Q(end_date__isnull=True)   | Q(end_date__gte=effective_start),
+            ).count()
+            if concurrent_count >= limit:
+                return Response(
+                    {'detail': f'This user already has {concurrent_count} concurrent assignment(s) (limit: {limit}).'},
+                    status=400,
+                )
 
-        assignment = ser.save(assigned_by=request.user)
+            assignment = ser.save(assigned_by=request.user)
 
-        # Keep M2M in sync for backward compat
-        if role_type == LabAssignment.ROLE_INCHARGE:
-            lab.instructors.add(user)
-        else:
-            lab.assistants.add(user)
+            # Keep M2M in sync for backward compat
+            if role_type == LabAssignment.ROLE_INCHARGE:
+                lab.instructors.add(user)
+            else:
+                lab.assistants.add(user)
 
+        cache.delete(USER_LIST_CACHE_KEY)
         return Response(LabAssignmentSerializer(assignment).data, status=201)
 
 
@@ -2344,16 +2564,15 @@ class LabAssignmentDetailView(APIView):
         lab = assignment.lab
         user = assignment.user
         role_type = assignment.role_type
-        assignment.delete()
-
-        # Remove from M2M only if no other assignments remain for this user+lab
-        has_other = LabAssignment.objects.filter(user=user, lab=lab, role_type=role_type).exists()
-        if not has_other:
-            if role_type == LabAssignment.ROLE_INCHARGE:
-                lab.instructors.remove(user)
-            else:
-                lab.assistants.remove(user)
-
+        with transaction.atomic():
+            assignment.delete()
+            has_other = LabAssignment.objects.filter(user=user, lab=lab, role_type=role_type).exists()
+            if not has_other:
+                if role_type == LabAssignment.ROLE_INCHARGE:
+                    lab.instructors.remove(user)
+                else:
+                    lab.assistants.remove(user)
+        cache.delete(USER_LIST_CACHE_KEY)
         return Response(status=204)
 
 
@@ -2361,6 +2580,8 @@ class PrivilegesConfigView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if request.user.role not in ('Administrator', 'Lab Incharge', 'Lab Assistant'):
+            return Response({'detail': 'Staff only.'}, status=403)
         config = PrivilegesConfig.get_config()
         return Response(PrivilegesConfigSerializer(config).data)
 
@@ -2378,19 +2599,13 @@ class PrivilegesConfigView(APIView):
 # ─── Monitoring Config ────────────────────────────────────────────────────────
 
 class MonitoringConfigView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdministrator]
 
     def get(self, request):
-        denied = _admin_only(request)
-        if denied:
-            return denied
         config = MonitoringConfig.get_config()
         return Response(MonitoringConfigSerializer(config).data)
 
     def patch(self, request):
-        denied = _admin_only(request)
-        if denied:
-            return denied
         config = MonitoringConfig.get_config()
         ser = MonitoringConfigSerializer(config, data=request.data, partial=True)
         if not ser.is_valid():
@@ -2406,10 +2621,15 @@ class DeleteAccountView(APIView):
 
     def delete(self, request):
         user = request.user
-        LabAssignment.objects.filter(user=user).delete()
-        logout(request)
-        user.delete()
-        return Response({'detail': 'Account permanently deleted.'}, status=status.HTTP_204_NO_CONTENT)
+        password = request.data.get('password') or request.data.get('current_password') or ''
+        if not password or not user.check_password(password):
+            return Response({'detail': 'Enter your current password to delete your account.'}, status=400)
+        with transaction.atomic():
+            LabAssignment.objects.filter(user=user).delete()
+            cache.delete(USER_LIST_CACHE_KEY)
+            logout(request)
+            user.delete()
+        return Response({'detail': 'Account permanently deleted.'})
 
 
 # ─── Profile (password-validated, no OTP) ─────────────────────────────────────
@@ -2459,6 +2679,7 @@ class ProfileUpdateView(APIView):
             user.set_password(new_value)
 
         user.save()
+        cache.delete(USER_LIST_CACHE_KEY)
 
         # Re-login to refresh session after password change
         if action == 'change_password':
@@ -2466,6 +2687,51 @@ class ProfileUpdateView(APIView):
             update_session_auth_hash(request, user)
 
         return Response({'user': UserSerializer(user).data})
+
+# ─── Public contact form ────────────────────────────────────────────────────
+
+class ContactView(APIView):
+    """Landing-page contact form: validated, throttled, mailed to ADMINS."""
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        from django.conf import settings
+        if not getattr(settings, 'CONTACT_FORM_ENABLED', False):
+            return Response({'detail': 'Contact form is currently unavailable.'}, status=503)
+        if _rate_limit_exceeded(f'contact:{_client_ip(request)}', 5, 3600):
+            return Response({'detail': 'Too many messages. Please try again later.'}, status=429)
+        name = _as_str(request.data.get('name', ''))[:100]
+        email = _as_str(request.data.get('email', ''))[:254]
+        subject = _as_str(request.data.get('subject', ''))[:200]
+        message = _as_str(request.data.get('message', ''))[:5000]
+        errors = {}
+        if not name:
+            errors['name'] = 'Name is required.'
+        if not email or '@' not in email:
+            errors['email'] = 'A valid email is required.'
+        if not subject:
+            errors['subject'] = 'Subject is required.'
+        if not message:
+            errors['message'] = 'Message is required.'
+        if errors:
+            return Response(errors, status=400)
+        from django.core.mail import send_mail
+        recipients = [addr for _, addr in getattr(settings, 'ADMINS', []) if addr]
+        if not recipients:
+            return Response({'detail': 'Contact form is currently unavailable.'}, status=503)
+        try:
+            send_mail(
+                f'[NexusGrid contact] {subject}',
+                f'From: {name} <{email}>\n\n{message}',
+                settings.DEFAULT_FROM_EMAIL,
+                recipients,
+                fail_silently=False,
+            )
+        except Exception:
+            logger.warning('contact.mail_failed email=%s', email)
+            return Response({'detail': 'Could not send your message. Please try again.'}, status=503)
+        return Response({'detail': 'Message sent.'}, status=201)
+
 
 # ─── Analytics Drill-Down ──────────────────────────────────────────────────
 
@@ -2475,42 +2741,14 @@ def _get_hostname(request):
         return None, Response({'detail': 'item_id is required.'}, status=400)
     item = get_object_or_404(LayoutItem.objects.select_related('system'), pk=int(item_id))
     system = getattr(item, 'system', None)
+    denied = _monitoring_forbidden(request, item, system)
+    if denied:
+        return None, denied
     hostname = (system.host_name if system else item.name) or ''
     hostname = hostname.strip()
     if not hostname:
         return None, Response({'detail': 'No hostname found for this item.'}, status=404)
     return hostname, None
-
-def _calculate_daily_uptime(snapshots, day_start_ts=None):
-    from collections import defaultdict
-    from datetime import datetime
-    sessions = defaultdict(list)
-    for s in snapshots:
-        sessions[s['boot_time']].append(s['timestamp'].timestamp())
-    total_seconds = 0.0
-    for boot_time, timestamps in sessions.items():
-        if boot_time is None:
-            timestamps.sort()
-            acc = 0.0
-            for i in range(1, len(timestamps)):
-                gap = timestamps[i] - timestamps[i-1]
-                if 0 < gap < 300:
-                    acc += gap
-            total_seconds += acc
-            continue
-
-        min_seen = min(timestamps)
-        max_seen = max(timestamps)
-        if day_start_ts is None:
-            first_dt = datetime.fromtimestamp(min_seen, tz=snapshots[0]['timestamp'].tzinfo)
-            day_start = first_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        else:
-            day_start = day_start_ts
-        if boot_time >= day_start:
-            total_seconds += max(0, max_seen - boot_time)
-        else:
-            total_seconds += max(0, max_seen - min_seen)
-    return total_seconds
 
 class AnalyticsYearlyView(APIView):
     permission_classes = [IsAuthenticated]
@@ -2518,9 +2756,12 @@ class AnalyticsYearlyView(APIView):
         from collections import defaultdict
         hostname, err = _get_hostname(request)
         if err: return err
+        # Bound the scan (AUD-DOS-004): last 3 years max, newest snapshots only.
+        from datetime import timedelta as _td
         snapshots = list(
             SystemInfo.objects
-            .filter(hostname__iexact=hostname)
+            .filter(hostname__iexact=hostname, timestamp__gte=timezone.now() - _td(days=365 * 3))
+            .order_by('-timestamp')[:50000]
             .values('timestamp', 'boot_time')
         )
         yearly_data = defaultdict(lambda: defaultdict(list))
@@ -2554,7 +2795,9 @@ class AnalyticsMonthlyView(APIView):
         year_str = request.GET.get('year', str(timezone.now().year))
         try:
             year = int(year_str)
-        except:
+        except (TypeError, ValueError):
+            return Response({'detail': 'Invalid year'}, status=400)
+        if not 2000 <= year <= 2100:
             return Response({'detail': 'Invalid year'}, status=400)
         snapshots = list(
             SystemInfo.objects
@@ -2594,7 +2837,9 @@ class AnalyticsDailyView(APIView):
         try:
             year = int(request.GET.get('year', timezone.now().year))
             month = int(request.GET.get('month', timezone.now().month))
-        except:
+        except (TypeError, ValueError):
+            return Response({'detail': 'Invalid year or month'}, status=400)
+        if not (2000 <= year <= 2100 and 1 <= month <= 12):
             return Response({'detail': 'Invalid year or month'}, status=400)
         snapshots = list(
             SystemInfo.objects

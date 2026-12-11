@@ -1,4 +1,5 @@
 # models.py
+from django.core.cache import cache
 from django.db import models
 from login_manager.models import User
 
@@ -53,17 +54,6 @@ class LayoutItem(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.get_item_type_display()})"
-
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'name': self.name,
-            'item_type': self.item_type,
-            'position_x': self.position_x,
-            'position_y': self.position_y,
-            'width': self.width,
-            'height': self.height,
-        }
 
     # ── Ancestor queries (PostgreSQL recursive CTE) ─────────────────────────
     #
@@ -147,17 +137,6 @@ class Lab(models.Model):
         """The parent LayoutItem (floor) — derived from layout_item.parent."""
         return self.layout_item.parent if self.layout_item_id else None
 
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'name': self.lab_name,
-            'location': self.location,
-            'capacity': self.capacity,
-            'dimension': self.dimension,
-            'instructors': [{'id': u.id, 'username': u.username} for u in self.instructors.all()],
-            'assistants': [{'id': u.id, 'username': u.username} for u in self.assistants.all()],
-        }
-    
     def get_quick_info(self):
         return self.quick_info or {}
 
@@ -180,18 +159,34 @@ class PrivilegesConfig(models.Model):
         help_text="Maximum number of concurrently active Lab Assistants per lab.",
     )
 
+    singleton_key = models.PositiveSmallIntegerField(default=1, unique=True, editable=False)
+
     class Meta:
         verbose_name = "Privileges Configuration"
 
     def __str__(self):
         return f"PrivilegesConfig (max incharge={self.max_labs_per_incharge}, max assistant={self.max_labs_per_assistant})"
 
+    _cache_key = 'privileges_config_v1'
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        cache.delete(self._cache_key)
+
+    def delete(self, *args, **kwargs):
+        super().delete(*args, **kwargs)
+        cache.delete(self._cache_key)
+
     @classmethod
     def get_config(cls):
+        cached = cache.get(cls._cache_key)
+        if cached is not None:
+            return cached
         obj, _ = cls.objects.get_or_create(pk=1, defaults={
             'max_labs_per_incharge': 5,
             'max_labs_per_assistant': 3,
         })
+        cache.set(cls._cache_key, obj, 60)
         return obj
 
 
@@ -210,6 +205,7 @@ class MonitoringConfig(models.Model):
         help_text="Automatic purge threshold for monitoring logs older than this many days.",
     )
     updated_at = models.DateTimeField(auto_now=True)
+    singleton_key = models.PositiveSmallIntegerField(default=1, unique=True, editable=False)
 
     class Meta:
         verbose_name = "Monitoring Configuration"
@@ -219,9 +215,23 @@ class MonitoringConfig(models.Model):
                 f"offline={self.offline_detection_threshold_minutes}m, "
                 f"retention={self.max_log_retention_days}d)")
 
+    _cache_key = 'monitoring_config_v1'
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        cache.delete(self._cache_key)
+
+    def delete(self, *args, **kwargs):
+        super().delete(*args, **kwargs)
+        cache.delete(self._cache_key)
+
     @classmethod
     def get_config(cls):
+        cached = cache.get(cls._cache_key)
+        if cached is not None:
+            return cached
         obj, _ = cls.objects.get_or_create(pk=1)
+        cache.set(cls._cache_key, obj, 60)
         return obj
 
 
@@ -261,6 +271,16 @@ class LabAssignment(models.Model):
 
     class Meta:
         ordering = ['-assigned_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(start_date__isnull=True)
+                    | models.Q(end_date__isnull=True)
+                    | models.Q(end_date__gte=models.F('start_date'))
+                ),
+                name='labassignment_end_after_start',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user} → {self.lab} ({self.role_type})"
@@ -336,6 +356,16 @@ class System(models.Model):
         null=True,
         blank=True,
     )
+
+    class Meta:
+        constraints = [
+            # One System row per real hostname (blank/null hostnames are unlinked placeholders).
+            models.UniqueConstraint(
+                fields=['host_name'],
+                condition=models.Q(host_name__gt=''),
+                name='system_host_name_unique_nonempty',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.host_name or self.layout_item.name} - {self.get_status_display()}"

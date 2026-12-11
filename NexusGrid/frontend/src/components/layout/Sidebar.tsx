@@ -20,7 +20,7 @@ const navItems: { to: string; label: string; icon: React.ElementType; allowedRol
   { to: '/app/faults',     label: 'Fault Reports',   icon: AlertTriangle },
   { to: '/app/resources',  label: 'Resources',       icon: Package },
   { to: '/app/reports',    label: 'Reports',         icon: BarChart3,   allowedRoles: ['Administrator', 'Lab Assistant'] },
-  { to: '/app/monitoring', label: 'Monitoring',      icon: Activity,    allowedRoles: ['Administrator', 'Lab Assistant'] },
+  { to: '/app/monitoring', label: 'Monitoring',      icon: Activity,    allowedRoles: ['Administrator', 'Lab Incharge', 'Lab Assistant'] },
   { to: '/app/users',      label: 'User Privileges', icon: Users,        allowedRoles: ['Administrator'] },
   { to: '/app/admin',      label: 'Admin Settings',  icon: Settings,     allowedRoles: ['Administrator'] },
 ];

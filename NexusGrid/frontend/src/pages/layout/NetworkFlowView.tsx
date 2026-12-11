@@ -503,7 +503,6 @@ const NetworkFlowView = forwardRef<NetworkFlowViewRef, Props>(function NetworkFl
           return { ...n, data: { ...n.data, item: { ...(n.data.item as LayoutItem), name: newName } } };
         }),
     );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingRenames, pendingDeletes, setNodes]);
 
   const onConnect = useCallback(

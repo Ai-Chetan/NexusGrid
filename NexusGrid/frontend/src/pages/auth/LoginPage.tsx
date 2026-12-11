@@ -326,7 +326,9 @@ export default function LoginPage() {
     try {
       await login(data.username, data.password);
       toast.success('Welcome back!');
-      navigate('/app/dashboard', { replace: true });
+      const returnTo = sessionStorage.getItem('login_return_to');
+      sessionStorage.removeItem('login_return_to');
+      navigate(returnTo && returnTo.startsWith('/app') ? returnTo : '/app/dashboard', { replace: true });
     } catch (err: any) {
       const msg = err?.response?.data?.detail ?? 'Login failed. Please check your credentials.';
       toast.error(msg);

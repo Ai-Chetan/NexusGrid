@@ -152,15 +152,15 @@ export default function ComputerMonitorModal({ itemId, itemName, item, onClose, 
   const { data: info, isLoading, isError } = useQuery<SystemInfo>({
     queryKey: ['item-monitoring', itemId],
     queryFn: () => layoutApi.getItemMonitoring(itemId).then(r => r.data),
-    refetchInterval: 5_000,
-    staleTime: 5_000,
+    refetchInterval: 15_000,
+    staleTime: 15_000,
   });
 
   const { data: systems = [] } = useQuery<SimpleSystem[]>({
     queryKey: ['systems-list'],
     queryFn: () => layoutApi.getSystems().then((r) => r.data as SimpleSystem[]),
-    staleTime: 5_000,
-    refetchInterval: 5_000,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
   });
 
   const system = systems.find((s) => s.layout_item_id === itemId) ?? null;

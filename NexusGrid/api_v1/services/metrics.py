@@ -233,23 +233,27 @@ def get_dashboard_metrics(
 
     active = len(system_host_keys.intersection(monitored_host_keys))
 
-    # 2 ── Fault / resource headline counts
-    fault_counts = fault_qs.aggregate(
+    # 2 ── Fault / resource headline counts (+ today's activity, same scans)
+    _agg = fault_qs.aggregate(
         open=Count(Case(When(status__in=['unaddressed', 'in-progress'], then=1), output_field=IntegerField())),
         total=Count('fault_id'),
+        faults_reported=Count(Case(When(reported_at__date=today, then=1), output_field=IntegerField())),
+        faults_resolved=Count(Case(When(status='resolved', resolved_at__date=today, then=1), output_field=IntegerField())),
     )
-    resource_counts = resource_qs.aggregate(
+    fault_counts = {'open': _agg['open'], 'total': _agg['total']}
+    _ragg = resource_qs.aggregate(
         pending=Count(Case(When(status='Pending', then=1), output_field=IntegerField())),
         fulfilled=Count(Case(When(status='Fulfilled', then=1), output_field=IntegerField())),
         total=Count('resource_id'),
+        resources_requested=Count(Case(When(requested_at__date=today, then=1), output_field=IntegerField())),
+        resources_fulfilled=Count(Case(When(status='Fulfilled', provided_at__date=today, then=1), output_field=IntegerField())),
     )
-
-    # Today's activity — default headline stats (resolved faults / fulfilled requests today)
+    resource_counts = {'pending': _ragg['pending'], 'fulfilled': _ragg['fulfilled'], 'total': _ragg['total']}
     today_stats = {
-        'faults_reported': fault_qs.filter(reported_at__date=today).count(),
-        'faults_resolved': fault_qs.filter(status='resolved', resolved_at__date=today).count(),
-        'resources_requested': resource_qs.filter(requested_at__date=today).count(),
-        'resources_fulfilled': resource_qs.filter(status='Fulfilled', provided_at__date=today).count(),
+        'faults_reported': _agg['faults_reported'],
+        'faults_resolved': _agg['faults_resolved'],
+        'resources_requested': _ragg['resources_requested'],
+        'resources_fulfilled': _ragg['resources_fulfilled'],
     }
 
     # 3 ── 6-month trend lines
@@ -270,19 +274,16 @@ def get_dashboard_metrics(
         .order_by('month')
     )
 
-    # 4 ── Fault breakdowns
-    fault_by_type = dict(
-        fault_qs
-        .values('fault_type')
+    # 4 ── Fault breakdowns: one GROUP BY (status, fault_type), split in Python.
+    fault_by_type = {}
+    fault_by_status = {}
+    for _status, _ftype, _n in (
+        fault_qs.values('status', 'fault_type')
         .annotate(n=Count('fault_id'))
-        .values_list('fault_type', 'n')
-    )
-    fault_by_status = dict(
-        fault_qs
-        .values('status')
-        .annotate(n=Count('fault_id'))
-        .values_list('status', 'n')
-    )
+        .values_list('status', 'fault_type', 'n')
+    ):
+        fault_by_status[_status] = fault_by_status.get(_status, 0) + _n
+        fault_by_type[_ftype] = fault_by_type.get(_ftype, 0) + _n
 
     # 5 ── Recent activity
     recent_faults = list(
@@ -371,7 +372,8 @@ def get_report_metrics(
     """
     start_date_obj = _safe_parse_date(start_date)
     end_date_obj = _safe_parse_date(end_date)
-    has_filters = bool(lab_ids or start_date_obj or end_date_obj)
+    # lab_ids=[] means "filtered to nothing" (empty scope), distinct from None (unfiltered).
+    has_filters = lab_ids is not None or bool(start_date_obj or end_date_obj)
 
     use_cache = not has_filters
     if use_cache:
@@ -384,7 +386,7 @@ def get_report_metrics(
         day=1, hour=0, minute=0, second=0, microsecond=0
     )
 
-    if lab_ids:
+    if lab_ids is not None:
         system_qs   = System.objects.filter(lab_id__in=lab_ids)
         fault_qs    = FaultReport.objects.filter(system_name__lab_id__in=lab_ids)
         resource_qs = ResourceRequest.objects.filter(system_name__lab_id__in=lab_ids)

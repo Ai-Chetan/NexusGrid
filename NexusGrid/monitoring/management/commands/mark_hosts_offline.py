@@ -38,9 +38,16 @@ class Command(BaseCommand):
             health_state=SystemCurrent.STATE_ONLINE,
         ).update(health_state=SystemCurrent.STATE_OFFLINE)
 
-        # Mark corresponding Systems as 'non-functional'
+        # Unified semantics with the ingest/read sweeps: stale = 'inactive',
+        # matched by host_name OR layout-item name (AUD-BUG-008).
         if offline_hostnames:
+            from django.db.models import Q
             from system_layout.models import System
-            System.objects.filter(host_name__in=offline_hostnames).update(status='non-functional')
+            System.objects.filter(
+                Q(host_name__in=offline_hostnames) | Q(layout_item__name__in=offline_hostnames)
+            ).update(status='inactive')
 
-        self.stdout.write(self.style.SUCCESS(f'Marked {updated} host(s) offline and non-functional.'))
+            from django.core.cache import cache
+            cache.delete_many(['dashboard_metrics_v1', 'report_metrics_v1', 'monitoring_latest_v1'])
+
+        self.stdout.write(self.style.SUCCESS(f'Marked {updated} host(s) offline and inactive.'))

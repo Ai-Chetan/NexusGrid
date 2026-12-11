@@ -97,10 +97,12 @@ def create_system_alert_if_needed(*, hostname: str, memory_usage_percent: float 
         return
 
     cutoff = timezone.now() - timedelta(minutes=30)
+    # Dedup per host (message prefix), not per rounded usage value, so
+    # 90.1% -> 90.2% fluctuations cannot bypass the 30-minute window.
     existing = Notification.objects.filter(
         recipient_id__in=recipients,
         related_to='system_alert',
-        message=message,
+        message__startswith=f'Auto alert: high RAM usage on {host} (',
         created_at__gte=cutoff,
         is_read=False,
     ).values_list('recipient_id', flat=True)

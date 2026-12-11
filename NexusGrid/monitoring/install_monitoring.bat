@@ -21,6 +21,9 @@ if "%NEXUSGRID_BASE_URL%"=="" (
 if "%NEXUSGRID_BASE_URL:~-1%"=="/" set "NEXUSGRID_BASE_URL=%NEXUSGRID_BASE_URL:~0,-1%"
 set "NEXUSGRID_INGEST_URL=%NEXUSGRID_BASE_URL%/api/ingest/"
 set "UPDATE_URL=%NEXUSGRID_BASE_URL%/api/agent/script.py?format=raw"
+:: Integrity pin: SHA-256 of the reviewed script.py (override only via a reviewed release).
+if "%NEXUSGRID_SCRIPT_SHA256%"=="" set "NEXUSGRID_SCRIPT_SHA256=3bbb99496c4e9045bed1aa0a0e8031bf0dfbcf5278267c1aa667d6d6e1aeda47"
+:: Enrolment token (must match the server's NEXUSGRID_AGENT_TOKEN).
 
 echo [SERVER] Target Backend: %NEXUSGRID_BASE_URL%
 echo.
@@ -57,12 +60,13 @@ echo.
 
 :: Save config for offline script and restart tasks
 echo set "NEXUSGRID_BASE_URL=%NEXUSGRID_BASE_URL%" > "%SCRIPT_DIR%nexusgrid_config.bat"
+echo set "NEXUSGRID_AGENT_TOKEN=%NEXUSGRID_AGENT_TOKEN%" >> "%SCRIPT_DIR%nexusgrid_config.bat"
 echo set "PYTHON_EXE=%PYTHON_EXE%" >> "%SCRIPT_DIR%nexusgrid_config.bat"
 echo set "PYTHONW_EXE=%PYTHONW_EXE%" >> "%SCRIPT_DIR%nexusgrid_config.bat"
 
-:: Step 2: Download / update latest script.py from backend server
+:: Step 2: Download / update latest script.py from backend server (token + timeout)
 echo [2/5] Fetching latest monitoring script from server...
-powershell -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; (New-Object System.Net.WebClient).DownloadFile('%UPDATE_URL%', '%SCRIPT_DIR%script.py.tmp')" >nul 2>&1
+curl.exe -s -f --max-time 30 -H "X-Agent-Token: %NEXUSGRID_AGENT_TOKEN%" "%UPDATE_URL%" -o "%SCRIPT_DIR%script.py.tmp" >nul 2>&1
 if %ERRORLEVEL% EQU 0 (
     if exist "%SCRIPT_DIR%script.py.tmp" (
         move /y "%SCRIPT_DIR%script.py.tmp" "%SCRIPT_DIR%script.py" >nul 2>&1
@@ -71,6 +75,15 @@ if %ERRORLEVEL% EQU 0 (
 ) else (
     echo [NOTE] Server offline or download skipped. Using local script.py.
     if exist "%SCRIPT_DIR%script.py.tmp" del "%SCRIPT_DIR%script.py.tmp" >nul 2>&1
+)
+if defined NEXUSGRID_SCRIPT_SHA256 (
+    certutil -hashfile "%SCRIPT_DIR%script.py" SHA256 | findstr /v ":" > "%TEMP%\ng_sha.txt"
+    set /p ACTUAL_SHA256=<"%TEMP%\ng_sha.txt"
+    if /i not "!ACTUAL_SHA256!"=="%NEXUSGRID_SCRIPT_SHA256%" (
+        echo [ERROR] script.py checksum mismatch. Refusing to run.
+        exit /b 1
+    )
+    echo [OK] script.py checksum verified.
 )
 echo.
 
@@ -88,6 +101,7 @@ echo.
 :: Step 4: Run monitoring script immediately after installation
 echo [4/5] Running monitoring script immediately (Turning system status GREEN)...
 set "NEXUSGRID_BASE_URL=%NEXUSGRID_BASE_URL%"
+set "NEXUSGRID_AGENT_TOKEN=%NEXUSGRID_AGENT_TOKEN%"
 set "NEXUSGRID_INGEST_URL=%NEXUSGRID_INGEST_URL%"
 "%PYTHON_EXE%" "%SCRIPT_DIR%script.py" --once
 if %ERRORLEVEL% EQU 0 (
@@ -117,5 +131,3 @@ echo   - Offline signal on shutdown: YES (Event 1074 / Task Scheduler)
 echo =======================================================
 
 echo.
-
-

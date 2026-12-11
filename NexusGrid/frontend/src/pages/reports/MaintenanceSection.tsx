@@ -189,7 +189,12 @@ export default function MaintenanceSection() {
 
   const printCostReport = () => {
     if (!costs || !costs.departments.length) return toast.error('No replacement requests in this range.');
-    const esc = (v: unknown) => String(v ?? '').replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>');
+    const esc = (v: unknown) => String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
     const money = (v: number | null) => (v == null ? '—' : v.toFixed(2));
     const sections = costs.departments.map((d) => `
       <h2>${esc(d.department)}</h2>

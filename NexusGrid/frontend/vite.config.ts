@@ -15,8 +15,8 @@ export default defineConfig(({ mode }) => {
         registerType: 'autoUpdate',
 
         manifest: {
-          name: 'Your App Name',
-          short_name: 'App',
+          name: 'NexusGrid',
+          short_name: 'NexusGrid',
           start_url: '/',
           display: 'standalone',
           background_color: '#ffffff',
@@ -36,21 +36,14 @@ export default defineConfig(({ mode }) => {
         },
 
         workbox: {
+          // Never cache API/auth responses: they are authenticated, per-user
+          // data and must not persist on shared lab PCs (AUD-FE-002).
+          navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
-              urlPattern: ({ url }) =>
-                url.origin.includes('onrender.com'),
-
-              handler: 'NetworkFirst',
-
-              options: {
-                cacheName: 'api-cache',
-                expiration: {
-                  maxEntries: 50,
-                  maxAgeSeconds: 60 * 60 * 24
-                }
-              }
-            }
+              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
           ]
         }
       })
