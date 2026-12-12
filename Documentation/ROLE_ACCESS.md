@@ -1,0 +1,111 @@
+# Role access: pages, actions and API scope
+
+This table is the contract for the signed-in app (`/app/*`) and the API. The
+server enforces it; the UI only mirrors it. Anything not listed is denied.
+
+Roles: **Administrator** (Admin), **Lab Assistant** (Asst), **Lab Incharge**
+(Inc), and **No Roles** (an account that has no access yet). There is no
+Students role.
+
+"My labs" means the labs where the user has an assignment that is active
+today (`LabAssignment` with no start date or a start date ≤ today, and no end
+date or an end date ≥ today). An Assistant or Incharge with no active
+assignment sees empty lists. Records outside the user's scope return **404**
+(the API does not confirm that they exist); actions the role may never take
+return **403**.
+
+## Pages
+
+| Page (route) | Admin | Lab Assistant | Lab Incharge | No Roles |
+|---|---|---|---|---|
+| Home (`/app`) | **Attention**: labs needing attention, stale and unassigned work, accounts waiting for access, money pending and spent this month | **Work queue**: open faults by urgency, pending requests, offline machines, all in my labs | **My labs**: health of each lab, progress of what I reported | **Waiting for access** screen |
+| Layout (`/app/layout`, `/app/layout/:id`) | Whole estate. Create, move, rename, delete, copy/paste, undo/redo, quick build, network view, QR sheet, lab assignments | Lands in my labs. Create, move, rename, delete **devices** inside my labs (admins are notified); copy/paste, undo/redo, quick build of devices, network view, QR sheet | Lands in my labs. View only, network view, QR sheet | — |
+| Machine (`/app/system/:itemId`) | Any machine: live metrics, history, uptime, faults, requests, status change, QR | Machines in my labs: same as Admin | Machines in my labs: status, current health summary, open faults, report fault / request resource, QR | — |
+| Faults (`/app/faults`) | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit/delete while unresolved | — |
+| Requests (`/app/requests`) | All. Approve/deny/fulfil with cost and quantity, delete | My labs + my own. Raise, fulfil/deny (admins are notified via status) | My own. Raise (my labs), edit/delete while pending | — |
+| Machines list (`/app/machines`) | All monitored machines, offline first | Machines in my labs, offline first | — | — |
+| Reports (`/app/reports`) | Estate trends, PC status, replacement cost, budget, staff activity, task sheets, maintenance summary, PDF/CSV | My task sheet and maintenance summary for my labs | — | — |
+| People (`/app/people`) | Create account (role + optional lab assignments in one step), change role, assign/revoke labs, delete account, lab coverage | — | — | — |
+| Settings (`/app/settings`) | Monitoring thresholds, assignment limits | — | — | — |
+| Profile (`/app/profile`) | Own account | Own account | Own account | Own account |
+| Notifications (header) | Own. Broadcast to everyone | Own | Own | — |
+| Scan QR (nav) | Opens any machine | Opens machines in my labs | Opens machines in my labs | — |
+
+Old routes redirect: `/app/dashboard` → `/app`, `/app/resources` → `/app/requests`,
+`/app/monitoring` → `/app/machines`, `/app/users` → `/app/people`,
+`/app/admin` → `/app/settings`. Any page a role may not open redirects to `/app`.
+
+## API
+
+All endpoints require a signed-in account unless marked public. "Scoped"
+means filtered to my labs (Admin: everything).
+
+| Endpoint | Admin | Asst | Inc | No Roles |
+|---|---|---|---|---|
+| `auth/login`, `auth/forgot-password*`, `csrf`, `contact` | public | public | public | public |
+| `auth/me`, `auth/logout`, `profile/update`, `profile/delete` | yes | yes | yes | yes |
+| `auth/register`, `auth/signup-otp`, `auth/signup-verify` | **removed** (404) | | | |
+| `home/` (role-specific home payload) | admin view | work queue (scoped) | lab health (scoped) | 403 |
+| `dashboard/metrics/` | **removed**: replaced by `home/` | | | |
+| `notifications/` GET/DELETE, `notifications/:id`, `mark-read-all` | own | own | own | 403 |
+| `notifications/` POST (broadcast) | yes | 403 | 403 | 403 |
+| `layout/view/` (one-call layout page payload) | all | my rooms and their devices | my rooms and their devices | 403 |
+| `layout/items/` GET, `items/:id` GET, `breadcrumb/:id` | all | scoped; breadcrumb starts at my room | scoped; breadcrumb starts at my room | 403 |
+| `layout/items/` POST, `items/bulk/` POST | yes | devices inside my rooms | 403 | 403 |
+| `layout/items/:id` PATCH/DELETE | yes | devices inside my rooms | 403 | 403 |
+| `layout/systems/` | all (no 100-row cap) | scoped | scoped | 403 |
+| `layout/systems/lookup/?code=` (QR) | any | scoped (404 otherwise) | scoped | 403 |
+| `layout/systems/:id` GET | yes | scoped | scoped | 403 |
+| `layout/systems/:id` PATCH (status) | yes | scoped | 403 | 403 |
+| `layout/labs/`, `labs/:id` GET | all | scoped, no user e-mails | scoped, no user e-mails | 403 |
+| `layout/labs/:id` PATCH (lab details) | yes | scoped, details only (no staff fields) | 403 | 403 |
+| `faults/` GET | all | my labs + own | own | 403 |
+| `faults/` POST | 403 | scoped system | scoped system | 403 |
+| `faults/:id` GET | yes | my labs + own | own | 403 |
+| `faults/:id` PATCH | 403 | status/risk, scoped | own, description/type, unresolved | 403 |
+| `faults/:id` DELETE | yes | 403 | own | 403 |
+| `resources/` GET | all | my labs + own | own | 403 |
+| `resources/` POST | 403 | scoped system | scoped system | 403 |
+| `resources/:id` GET | yes | my labs + own | own | 403 |
+| `resources/:id` PATCH | status/cost/qty | status/cost/qty, scoped | own, name/description/qty, pending | 403 |
+| `resources/:id` DELETE | yes | 403 | own | 403 |
+| `monitoring/` (fleet list) | all | scoped | 403 | 403 |
+| `monitoring/?item_id=` (latest snapshot) | yes | scoped | scoped, without process list and logged-in users | 403 |
+| `monitoring/history`, `uptime`, `analytics/*` | yes | scoped | 403 | 403 |
+| `monitoring/config/` | yes | 403 | 403 | 403 |
+| `reports/`, `reports/details/` | yes | scoped (asked-for lab must be mine) | 403 | 403 |
+| `reports/maintenance-summary/` | yes | own work or one of my labs | 403 | 403 |
+| `reports/replacement-costs/`, `reports/pc-status/` | yes | 403 | 403 | 403 |
+| `admin/staff-activity/`, `admin/budget-summary/` | yes | 403 | 403 | 403 |
+| `admin/task-sheet/` | any user | self only | 403 | 403 |
+| `users/`, `users/create/`, `users/:id`, `privileges/stats/` | yes | 403 | 403 | 403 |
+| `privileges/assignments/` GET | all | own active | own active | 403 |
+| `privileges/assignments/` POST, `:id` DELETE | yes | 403 | 403 | 403 |
+| `privileges/config/` | yes | 403 | 403 | 403 |
+| `/api/system-status/` (legacy telemetry dump) | yes | 403 | 403 | 403 |
+| `/api/agent/*` downloads | yes (or agent token) | yes (or agent token) | 403 | 403 |
+| `/api/ingest/`, `/api/offline/` | agent token only (unchanged) | | | |
+
+## Decisions and their reasons
+
+- **Admins do not report faults, raise requests or change fault status.** This
+  was already the rule (admins decide; assistants do the work). What an admin
+  acts on for stale or unassigned work is staffing: the home page links each
+  item to the lab's assignments. A lab with no active assistant has nobody who
+  can progress its faults, so it is listed as unassigned work.
+- **Incharges see their own reports, not every fault in their labs.** Their
+  home page shows per-lab counts (open, stale, offline machines), which is
+  enough to escalate; the detailed queue belongs to the assistant.
+- **Incharges no longer have the Monitoring page or telemetry history.**
+  Their machine page keeps current health and the report actions they use
+  when scanning a QR code. Process lists and logged-in user names are removed
+  from what they receive.
+- **Assistants edit devices only.** Before, the "assigned subtree" included the
+  floor and building above an assigned room, so an assistant could rename or
+  force-delete a building and every lab in it. Rooms, floors and buildings are
+  now admin-only.
+- **Lab staff changes go through assignments only.** `instructor_ids` and
+  `assistant_ids` on lab PATCH let an assistant reassign staff; they are gone.
+- **Students accounts become No Roles** (migration `login_manager.0002`). Their
+  faults and requests stay and remain visible to admins and to the assistants
+  of the affected labs.
