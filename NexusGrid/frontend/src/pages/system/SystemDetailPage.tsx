@@ -143,7 +143,7 @@ export default function SystemDetailPage() {
         <ArrowLeft className="w-4 h-4" /> {room?.name ?? 'Layout'}
       </Link>
 
-      <div className="flex flex-wrap items-start gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-start gap-3">
         <div className="flex-1 min-w-0">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100 truncate">{item.name}</h1>
           <p className="text-sm text-slate-500 flex flex-wrap items-center gap-2 mt-1">

@@ -107,11 +107,13 @@ interface Props {
   onSelect: (id: number | null, additive: boolean) => void;
   onMove: (ids: number[], dx: number, dy: number) => void;
   onOpen: (child: LayoutChild) => void;
+  /** Change to request a re-fit (e.g. after Arrange). */
+  fitKey?: number;
 }
 
 const PAD = 48;
 
-export default function PlanCanvas({ items, edit, selected, showNetwork, onSelect, onMove, onOpen }: Props) {
+export default function PlanCanvas({ items, edit, selected, showNetwork, onSelect, onMove, onOpen, fitKey = 0 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   const [drag, setDrag] = useState<{ ids: Set<number>; dx: number; dy: number } | null>(null);
@@ -138,7 +140,7 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
 
   // Fit when the set of items changes (navigating levels), not on every move.
   const itemKey = items.map((i) => i.child.id).join(',');
-  useLayoutEffect(() => { fit(); }, [itemKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => { fit(); }, [itemKey, fitKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onPointerDown = useCallback((e: React.PointerEvent, id: number) => {
     if (e.button !== 0) return;

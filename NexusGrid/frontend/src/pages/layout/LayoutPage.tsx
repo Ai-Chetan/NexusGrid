@@ -115,6 +115,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
   const [viewMode, setViewMode] = useState<ViewMode>(initialViewMode);
   const [showNetwork, setShowNetwork] = useState(false);
   const [filter, setFilter] = useState('');
+  const [fitKey, setFitKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [modal, setModal] = useState<null | 'add' | 'quick' | 'paste' | 'rename' | 'delete'>(null);
   const [clip, setClip] = useState<Clipboard | null>(readClipboard);
@@ -197,6 +198,20 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
   const onOpen = useCallback((c: LayoutChild) => {
     navigate(CONTAINER_TYPES.has(c.item_type) ? `/app/layout/${c.id}` : `/app/system/${c.id}`);
   }, [navigate]);
+
+  /** Stage a compact grid (sorted by name) — for levels whose saved positions sprawl. */
+  const arrange = () => {
+    if (!items.length) return;
+    const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const { stepX, stepY } = tileSize(sorted[0].child.item_type);
+    const cols = Math.max(4, Math.ceil(Math.sqrt(sorted.length * 1.6)));
+    commit((s) => {
+      const pos = { ...s.pos };
+      sorted.forEach((it, i) => { pos[it.child.id] = { x: (i % cols) * stepX, y: Math.floor(i / cols) * stepY }; });
+      return { ...s, pos };
+    });
+    setFitKey((k) => k + 1);
+  };
 
   const stageDelete = () => {
     const ids = [...selected];
@@ -401,6 +416,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
               <button type="button" className="btn-ghost !px-2" onClick={doUndo} disabled={!undo.length} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="w-4 h-4" /></button>
               <button type="button" className="btn-ghost !px-2" onClick={doRedo} disabled={!redo.length} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 className="w-4 h-4" /></button>
               {can.child_types.length > 0 && <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('add')}><Plus className="w-4 h-4" /> Add</button>}
+              <button type="button" className="btn-secondary !py-1.5" onClick={arrange} disabled={!items.length} title="Arrange everything here in a tidy grid"><LayoutGrid className="w-4 h-4" /> Arrange</button>
               <button type="button" className="btn-secondary !py-1.5" onClick={copy} disabled={!items.length} title={selected.size ? 'Copy selected' : 'Copy everything here'}><Copy className="w-4 h-4" /> Copy</button>
               {canPaste && <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('paste')}><ClipboardPaste className="w-4 h-4" /> Paste {clip!.items.length}</button>}
               <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('rename')} disabled={selected.size !== 1}><Pencil className="w-4 h-4" /> Rename</button>
@@ -432,7 +448,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
           action={can.child_types.length ? <button className="btn-primary" onClick={() => setModal('quick')}><Zap className="w-4 h-4" /> Quick build</button> : undefined}
         />
       ) : viewMode === 'plan' ? (
-        <PlanCanvas items={visible} edit={edit} selected={selected} showNetwork={showNetwork} onSelect={onSelect} onMove={onMove} onOpen={onOpen} />
+        <PlanCanvas items={visible} edit={edit} selected={selected} showNetwork={showNetwork} onSelect={onSelect} onMove={onMove} onOpen={onOpen} fitKey={fitKey} />
       ) : (
         <GridView items={[...visible].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))} edit={edit} selected={selected}
           onToggle={(itemId) => onSelect(itemId, true)} onOpen={onOpen} />
