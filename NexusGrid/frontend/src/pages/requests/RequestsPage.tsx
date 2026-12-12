@@ -1,0 +1,155 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Package, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { apiError, resourcesApi } from '@/lib/api';
+import { useAbilities } from '@/lib/access';
+import { cn, timeAgo } from '@/lib/utils';
+import PageHeader from '@/components/common/PageHeader';
+import StatusBadge from '@/components/common/StatusBadge';
+import Modal from '@/components/common/Modal';
+import EmptyState from '@/components/common/EmptyState';
+import ErrorState from '@/components/common/ErrorState';
+import { MachineLink } from '@/components/work/bits';
+import { Pager, SearchBox, useHighlight, useListParams } from '@/components/work/ListControls';
+import { RaiseRequestModal, RequestStatusModal, type RequestLike } from '@/components/work/WorkModals';
+import type { PaginatedResponse, ResourceRequest } from '@/types';
+
+function EditOwnRequest({ request, onClose }: { request: ResourceRequest; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(request.resource_name);
+  const [quantity, setQuantity] = useState(request.quantity);
+  const [description, setDescription] = useState(request.description);
+  const mutation = useMutation({
+    mutationFn: () => resourcesApi.update(request.resource_id, { resource_name: name, quantity, description }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['requests'] }); toast.success('Request updated'); onClose(); },
+    onError: (e) => toast.error(apiError(e, 'Could not update')),
+  });
+  return (
+    <Modal open onClose={onClose} title="Edit your request" size="sm">
+      <div className="space-y-3">
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} aria-label="What is needed" />
+        <input type="number" min={1} className="input" value={quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} aria-label="Quantity" />
+        <textarea className="input resize-none" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Why" />
+        <div className="flex gap-2">
+          <button className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
+          <button className="btn-primary flex-1" disabled={!name.trim() || !description.trim() || mutation.isPending} onClick={() => mutation.mutate()}>Save</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export default function RequestsPage() {
+  const { isAdmin, isAssistant, isIncharge, canReport, canHandleRequests } = useAbilities();
+  const qc = useQueryClient();
+  const { get, set } = useListParams({ status: isIncharge ? 'all' : 'Pending', sort: isIncharge ? 'newest' : 'oldest', time: 'all', search: '', page: '1' });
+  const [raiseOpen, setRaiseOpen] = useState(false);
+  const [decide, setDecide] = useState<RequestLike | null>(null);
+  const [editTarget, setEditTarget] = useState<ResourceRequest | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ResourceRequest | null>(null);
+  const page = Number(get('page')) || 1;
+  const filters = { status: get('status'), sort: get('sort'), time: get('time'), search: get('search'), page, page_size: 20 };
+
+  const { data, isLoading, isError, refetch, dataUpdatedAt } = useQuery<PaginatedResponse<ResourceRequest>>({
+    queryKey: ['requests', filters],
+    queryFn: ({ signal }) => resourcesApi.list(filters, signal).then((r) => r.data),
+    placeholderData: (prev) => prev,
+  });
+  const highlight = useHighlight(data?.results.map((r) => r.resource_id));
+  const remove = useMutation({
+    mutationFn: (id: number) => resourcesApi.delete(id),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['requests'] }); toast.success('Request deleted'); setDeleteTarget(null); },
+    onError: (e) => toast.error(apiError(e, 'Could not delete')),
+  });
+
+  return (
+    <div className="space-y-4 animate-fade-in">
+      <PageHeader
+        title={isIncharge ? 'My requests' : 'Requests'}
+        description={isAdmin ? 'Approve, deny or fulfil requests, and record what they cost.'
+          : isAssistant ? 'Requests in your labs, and any you raised.' : 'Requests you raised and their decisions.'}
+        actions={canReport ? <button className="btn-primary" onClick={() => setRaiseOpen(true)}><Plus className="w-4 h-4" /> Request resource</button> : undefined}
+      />
+
+      <div className="card p-3 flex flex-wrap gap-2 items-center">
+        <SearchBox value={get('search')} onChange={(v) => set({ search: v })} placeholder="Search machine, lab, item" />
+        <select className="input !w-auto" value={get('status')} onChange={(e) => set({ status: e.target.value })} aria-label="Status">
+          <option value="all">All statuses</option><option value="Pending">Pending</option><option value="Fulfilled">Fulfilled</option><option value="Denied">Denied</option>
+        </select>
+        <select className="input !w-auto" value={get('time')} onChange={(e) => set({ time: e.target.value })} aria-label="Requested">
+          <option value="all">Any time</option><option value="today">Today</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option>
+        </select>
+        <select className="input !w-auto" value={get('sort')} onChange={(e) => set({ sort: e.target.value })} aria-label="Sort">
+          <option value="oldest">Oldest first</option><option value="newest">Newest first</option>
+        </select>
+      </div>
+
+      <div className="card overflow-hidden">
+        {isError ? <ErrorState message="Could not load requests." onRetry={refetch} />
+          : isLoading ? <p className="p-8 text-center text-sm text-slate-500">Loading…</p>
+            : !data?.results.length ? <EmptyState icon={<Package className="w-7 h-7" />} title="No requests match" description="Try another status or time range." />
+              : (
+                <>
+                  <ul className="divide-y divide-slate-100 dark:divide-slate-700/50">
+                    {data.results.map((r) => {
+                      const ageDays = Math.floor((dataUpdatedAt - new Date(r.requested_at).getTime()) / 864e5);
+                      return (
+                        <li key={r.resource_id} id={`row-${r.resource_id}`}
+                          className={cn('px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1.5', highlight === r.resource_id && 'bg-amber-50 dark:bg-amber-900/20 animate-highlight-pulse')}>
+                          <div className="min-w-0 flex-1 basis-60">
+                            <p className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
+                              {r.resource_name} ×{r.quantity}
+                              <span className="font-normal text-slate-500"> · <MachineLink itemId={r.system_item_id}>{r.system_host_name}</MachineLink> · {r.lab_name ?? 'No lab'}</span>
+                            </p>
+                            <p className="text-xs text-slate-500 line-clamp-2">{r.description}</p>
+                            {r.provided && (
+                              <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5 flex items-center gap-1">
+                                <Wrench className="w-3 h-3" /> {r.provided.provided_by_username}: {r.provided.provision_summary}
+                              </p>
+                            )}
+                          </div>
+                          {r.line_total != null && !isIncharge && <span className="text-sm tabular-nums text-slate-700 dark:text-slate-300">₹{r.line_total.toFixed(2)}</span>}
+                          <StatusBadge status={r.status} />
+                          <div className="text-xs text-slate-500 w-36">
+                            {!isIncharge && <p className="truncate">by {r.requested_by_username}</p>}
+                            <p className={cn(r.status === 'Pending' && ageDays >= 7 && 'text-red-600 dark:text-red-400 font-semibold')}>{timeAgo(r.requested_at)}</p>
+                          </div>
+                          <div className="flex items-center gap-1 ml-auto">
+                            {canHandleRequests && (
+                              <button className="btn-secondary !py-1 !px-2 text-xs"
+                                onClick={() => setDecide({ id: r.resource_id, name: r.resource_name, host: r.system_host_name, status: r.status, quantity: r.quantity, cost: r.cost })}>
+                                {r.status === 'Pending' ? 'Decide' : 'Change'}
+                              </button>
+                            )}
+                            {isIncharge && r.status === 'Pending' && (
+                              <button className="btn-ghost !p-1.5" title="Edit" aria-label="Edit" onClick={() => setEditTarget(r)}><Pencil className="w-3.5 h-3.5" /></button>
+                            )}
+                            {(isIncharge || isAdmin) && (
+                              <button className="btn-ghost !p-1.5 text-red-500" title="Delete" aria-label="Delete" onClick={() => setDeleteTarget(r)}><Trash2 className="w-3.5 h-3.5" /></button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <Pager page={data.page} totalPages={data.total_pages} count={data.count} onPage={(p) => set({ page: String(p) })} />
+                </>
+              )}
+      </div>
+
+      <RaiseRequestModal open={raiseOpen} onClose={() => setRaiseOpen(false)} />
+      <RequestStatusModal request={decide} onClose={() => setDecide(null)} />
+      {editTarget && <EditOwnRequest request={editTarget} onClose={() => setEditTarget(null)} />}
+      {deleteTarget && (
+        <Modal open onClose={() => setDeleteTarget(null)} title="Delete request?" size="sm">
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4"><strong>{deleteTarget.resource_name}</strong> will be removed permanently.</p>
+          <div className="flex gap-2">
+            <button className="btn-secondary flex-1" onClick={() => setDeleteTarget(null)}>Cancel</button>
+            <button className="btn-danger flex-1" disabled={remove.isPending} onClick={() => remove.mutate(deleteTarget.resource_id)}>Delete</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

@@ -5,18 +5,14 @@ import {
   CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart,
 } from 'recharts';
 import {
-  RefreshCw, Building2, Layers, Calendar, LayoutDashboard, BookOpen,
+  RefreshCw, Building2, Layers, Calendar, BookOpen,
   FileText, TrendingUp, AlertTriangle, Package, Monitor, Filter, X, Search,
 } from 'lucide-react';
-import { reportsApi, layoutApi, labsApi, privilegesApi } from '@/lib/api';
-import PageHeader from '@/components/common/PageHeader';
+import { reportsApi, layoutApi, labsApi } from '@/lib/api';
 import ErrorState from '@/components/common/ErrorState';
-import OversightSection from '@/pages/reports/OversightSection';
-import { generateHierarchicalPdfReport } from '@/lib/hierarchicalPdfReport';
 import { useTheme } from '@/hooks/useTheme';
-import { useAuthStore } from '@/store/authStore';
 import toast from 'react-hot-toast';
-import type { LayoutItem, Lab, ReportsData, ReportsDetailData } from '@/types';
+import type { LayoutChild, Lab, ReportsData, ReportsDetailData } from '@/types';
 
 const COLORS = ['#3b82f6', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#ec4899'];
 const PIE_COLORS = ['#3b82f6', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4'];
@@ -75,35 +71,10 @@ function StatCard({ label, value, icon: Icon, color, subtext }: {
   );
 }
 
-export default function ReportsPage() {
+/** Administrator: estate-wide trends with building/floor/lab filters and a PDF export. */
+export default function EstateSection() {
   const { theme } = useTheme();
   const dark = theme === 'dark';
-  const user = useAuthStore(s => s.user);
-  const isNoRole = user?.role === 'No Roles';
-  const isAdmin = user?.role === 'Administrator';
-  const isRestricted = user?.role === 'Lab Incharge' || user?.role === 'Lab Assistant';
-
-  if (isNoRole) {
-    return (
-      <div className="space-y-5 animate-fade-in">
-        <PageHeader
-          title="Reports & Analytics"
-          description="Visual overview of faults, resources, and system status."
-        />
-        <div className={`flex flex-col items-center justify-center py-20 rounded-xl border
-          ${dark
-            ? 'bg-slate-900 border-slate-700 text-slate-400'
-            : 'bg-white border-slate-200 text-slate-500'
-          }`}>
-          <LayoutDashboard className="w-10 h-10 mb-4 opacity-30" />
-          <p className="text-base font-medium mb-1">No reports available</p>
-          <p className="text-sm text-center max-w-xs">
-            Your account has no role assigned. Contact an administrator to get access.
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   // ── Draft filter state (not applied until Apply is clicked) ──────────────
   const [draftBuilding, setDraftBuilding] = useState<number | ''>('');
@@ -119,50 +90,26 @@ export default function ReportsPage() {
   const [appliedStartDate, setAppliedStartDate] = useState('');
   const [appliedEndDate, setAppliedEndDate] = useState('');
 
-  // ── Incharge/Assistant filter state ────────────────────────────────────
-  const [selectedRestrictedLab, setSelectedRestrictedLab] = useState<number | ''>('');
   const [exportingPdf, setExportingPdf] = useState(false);
 
-  // ── Fetch this user's own active assignments (incharge / assistant) ─────
-  const { data: myAssignments = [] } = useQuery({
-    queryKey: ['my-assignments'],
-    queryFn: () => privilegesApi.getAssignments().then(r => r.data as { id: number; lab: number; lab_name: string }[]),
-    enabled: isRestricted,
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const myLabs = useMemo(() => {
-    const seen = new Set<number>();
-    return myAssignments.filter(a => {
-      if (seen.has(a.lab)) return false;
-      seen.add(a.lab);
-      return true;
-    });
-  }, [myAssignments]);
-
   // ── Layout data for admin filter dropdowns ──────────────────────────────
-  const { data: buildings = [] } = useQuery<LayoutItem[]>({
-    queryKey: ['layout-buildings'],
-    queryFn: () => layoutApi.getItems().then(r =>
-      (r.data as LayoutItem[]).filter(i => i.item_type === 'building'),
-    ),
-    enabled: isAdmin,
+  const { data: buildings = [] } = useQuery<LayoutChild[]>({
+    queryKey: ['layout-view', null, 'buildings'],
+    queryFn: () => layoutApi.view(null).then((v) => v.children.filter(i => i.item_type === 'building')),
     staleTime: 10 * 60 * 1000,
   });
 
-  const { data: floors = [] } = useQuery<LayoutItem[]>({
-    queryKey: ['layout-floors', draftBuilding],
-    queryFn: () => layoutApi.getItems({ parent_id: draftBuilding as number }).then(r =>
-      (r.data as LayoutItem[]).filter(i => i.item_type === 'floor'),
-    ),
-    enabled: isAdmin && !!draftBuilding,
+  const { data: floors = [] } = useQuery<LayoutChild[]>({
+    queryKey: ['layout-view', draftBuilding, 'floors'],
+    queryFn: () => layoutApi.view(draftBuilding as number).then((v) => v.children.filter(i => i.item_type === 'floor')),
+    enabled: !!draftBuilding,
     staleTime: 10 * 60 * 1000,
   });
 
   const { data: allLabs = [] } = useQuery<Lab[]>({
     queryKey: ['labs'],
-    queryFn: () => labsApi.list().then(r => r.data),
-    enabled: isAdmin && !!draftBuilding,
+    queryFn: () => labsApi.list(),
+    enabled: !!draftBuilding,
     staleTime: 10 * 60 * 1000,
   });
 
@@ -173,10 +120,6 @@ export default function ReportsPage() {
 
   // ── Derive report query params from APPLIED filters ─────────────────────
   const reportParams = useMemo<ReportFilterParams | undefined>(() => {
-    if (isRestricted) {
-      return selectedRestrictedLab ? { lab_id: selectedRestrictedLab as number } : undefined;
-    }
-    if (!isAdmin) return undefined;
     const params: ReportFilterParams = {};
     if (appliedLab) params.lab_id = appliedLab as number;
     else if (appliedFloor) params.floor_id = appliedFloor as number;
@@ -184,7 +127,7 @@ export default function ReportsPage() {
     if (appliedStartDate) params.start_date = appliedStartDate;
     if (appliedEndDate) params.end_date = appliedEndDate;
     return Object.keys(params).length > 0 ? params : undefined;
-  }, [isAdmin, isRestricted, appliedBuilding, appliedFloor, appliedLab, appliedStartDate, appliedEndDate, selectedRestrictedLab]);
+  }, [appliedBuilding, appliedFloor, appliedLab, appliedStartDate, appliedEndDate]);
 
   // ── Apply filter handler ────────────────────────────────────────────────
   const handleApplyFilter = useCallback(() => {
@@ -211,14 +154,6 @@ export default function ReportsPage() {
 
   // ── Scope label ─────────────────────────────────────────────────────────
   const scopeLabel = useMemo(() => {
-    if (isRestricted) {
-      if (selectedRestrictedLab) {
-        const l = myLabs.find(l => l.lab === selectedRestrictedLab);
-        return l ? l.lab_name : null;
-      }
-      return null;
-    }
-    if (!isAdmin) return null;
     const parts: string[] = [];
     if (appliedBuilding) {
       const b = buildings.find(b => b.id === appliedBuilding);
@@ -237,7 +172,7 @@ export default function ReportsPage() {
       if (dateRange) parts.push(dateRange);
     }
     return parts.length ? parts.join(' › ') : null;
-  }, [isAdmin, isRestricted, appliedBuilding, appliedFloor, appliedLab, appliedStartDate, appliedEndDate, buildings, floors, labsForFloor, myLabs, selectedRestrictedLab]);
+  }, [appliedBuilding, appliedFloor, appliedLab, appliedStartDate, appliedEndDate, buildings, floors, labsForFloor]);
 
   const gridStroke = dark ? '#334155' : '#e2e8f0';
   const tickFill = dark ? '#64748b' : '#94a3b8';
@@ -273,9 +208,7 @@ export default function ReportsPage() {
     <div className={`h-52 rounded-xl animate-pulse ${dark ? 'bg-slate-700/50' : 'bg-slate-100'}`} />
   );
 
-  const isFiltered = isRestricted
-    ? !!selectedRestrictedLab
-    : !!(appliedBuilding || appliedFloor || appliedLab || appliedStartDate || appliedEndDate);
+  const isFiltered = !!(appliedBuilding || appliedFloor || appliedLab || appliedStartDate || appliedEndDate);
 
   // Pivot fault_monthly into chart series
   const faultMonthly = data?.fault_monthly ?? [];
@@ -314,8 +247,6 @@ export default function ReportsPage() {
 
   const fileScope = scopeLabel
     ? scopeLabel.replace(/[^a-zA-Z0-9-_ ]/g, '').replace(/\s+/g, '_')
-    : isRestricted
-    ? 'assigned_labs'
     : 'all';
 
   // Summary numbers from backend
@@ -330,9 +261,11 @@ export default function ReportsPage() {
     setExportingPdf(true);
     try {
       const detail = await fetchExportData();
+      // jsPDF loads only when the PDF is requested.
+      const { generateHierarchicalPdfReport } = await import('@/lib/hierarchicalPdfReport');
       generateHierarchicalPdfReport({
         title: 'Infrastructure Report',
-        subtitle: `Scope: ${scopeLabel ?? (isRestricted ? 'Assigned Labs' : 'All Buildings')}`,
+        subtitle: `Scope: ${scopeLabel ?? 'All Buildings'}`,
         meta: [
           `Generated: ${detail.generated_at ? new Date(detail.generated_at).toLocaleString() : new Date().toLocaleString()}`,
           ...(appliedStartDate || appliedEndDate
@@ -364,16 +297,8 @@ export default function ReportsPage() {
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <PageHeader
-        title="Reports & Analytics"
-        description={
-          scopeLabel
-            ? `Showing statistics for: ${scopeLabel}`
-            : isRestricted
-            ? 'Showing statistics for all your assigned labs.'
-            : 'Visual overview of faults, resources, and system status.'
-        }
-        actions={
+      <div className="flex flex-wrap items-center gap-2 justify-between">
+        <p className="text-sm text-slate-500">{scopeLabel ? `Showing: ${scopeLabel}` : 'Whole estate'}</p>
           <div className="flex items-center gap-2">
             <button
               onClick={downloadDetailedPdf}
@@ -390,11 +315,10 @@ export default function ReportsPage() {
               <RefreshCw className="w-4 h-4" />
             </button>
           </div>
-        }
-      />
+      </div>
 
-      {/* ── Filter bar (Admin) ─────────────────────────────────────────────── */}
-      {isAdmin && (
+      {/* ── Filter bar ─────────────────────────────────────────────────────── */}
+      {(
         <div className={`card p-4`}>
           <div className="flex items-center gap-2 mb-3">
             <Filter className="w-4 h-4 text-slate-400" />
@@ -506,54 +430,6 @@ export default function ReportsPage() {
               </button>
             )}
           </div>
-        </div>
-      )}
-
-      {/* ── Filter bar (Restricted users) ──────────────────────────────────── */}
-      {isRestricted && myLabs.length > 0 && (
-        <div className={`card p-4 flex flex-wrap items-end gap-4`}>
-          <div className="flex items-center gap-2 mr-2 self-end pb-2">
-            <Filter className="w-4 h-4 text-slate-400" />
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Filter scope</span>
-          </div>
-          <div className="flex flex-col gap-1.5 min-w-[200px]">
-            <label className={`text-xs font-medium flex items-center gap-1.5 ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
-              <BookOpen className="w-3.5 h-3.5" />
-              Lab
-            </label>
-            <select
-              value={selectedRestrictedLab}
-              onChange={e => setSelectedRestrictedLab(e.target.value === '' ? '' : Number(e.target.value))}
-              className={inputClasses}
-            >
-              <option value="">All my assigned labs</option>
-              {myLabs.map(a => (
-                <option key={a.lab} value={a.lab}>{a.lab_name}</option>
-              ))}
-            </select>
-          </div>
-          {isFiltered && (
-            <button
-              onClick={() => setSelectedRestrictedLab('')}
-              className={`flex items-center gap-1 text-xs px-3 py-2 rounded-lg border transition self-end
-                ${dark ? 'border-slate-600 text-slate-400 hover:text-slate-200 hover:border-slate-400' : 'border-slate-200 text-slate-500 hover:text-slate-700 hover:border-slate-300'}`}
-            >
-              <X className="w-3 h-3" /> Clear
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Scope info banner */}
-      {isRestricted && (
-        <div className={`flex items-center gap-2.5 px-4 py-3 rounded-xl text-sm
-          ${dark ? 'bg-blue-950/50 text-blue-300 border border-blue-800/50' : 'bg-blue-50 text-blue-700 border border-blue-100'}`}>
-          <LayoutDashboard className="w-4 h-4 shrink-0" />
-          <span>
-            {selectedRestrictedLab
-              ? `Filtered to: ${myLabs.find(l => l.lab === selectedRestrictedLab)?.lab_name ?? 'selected lab'}`
-              : 'Statistics cover all labs you are currently assigned to.'}
-          </span>
         </div>
       )}
 
@@ -711,11 +587,6 @@ export default function ReportsPage() {
         </ChartSection>
       </div>
 
-      {/* ── Oversight section ──────────────────────────────────────────────── */}
-      <div className="border-t border-slate-200 dark:border-slate-700 pt-6">
-        <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mb-4">Oversight & Budgeting</h2>
-        <OversightSection />
-      </div>
     </div>
   );
 }

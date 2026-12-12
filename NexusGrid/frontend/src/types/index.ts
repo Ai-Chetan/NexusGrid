@@ -1,10 +1,10 @@
 // ─── Roles & Users ────────────────────────────────────────────────────────────
 
+/** The three working roles plus 'No Roles' (an account with no access yet). */
 export type Role =
   | 'Administrator'
   | 'Lab Incharge'
   | 'Lab Assistant'
-  | 'Students'
   | 'No Roles';
 
 export interface User {
@@ -19,6 +19,18 @@ export interface User {
   assigned_labs: string[];
 }
 
+/** A lab the signed-in user is actively assigned to (from /auth/me). */
+export interface MyLab {
+  id: number;
+  name: string;
+  room_id: number;
+}
+
+export interface MeResponse {
+  user: User;
+  labs: MyLab[];
+}
+
 // ─── Layout & Systems ─────────────────────────────────────────────────────────
 
 export interface SimpleSystem {
@@ -26,13 +38,14 @@ export interface SimpleSystem {
   host_name: string;
   unique_code: string;
   layout_item_id: number | null;
-  lab_name?: string;
+  lab_name: string | null;
+  lab_id: number | null;
+  status: string | null;
 }
 
-export interface System {
-  id: number;
-  host_name: string;
-  lab_name?: string;
+export interface ListResponse<T> {
+  count: number;
+  results: T[];
 }
 
 export interface LayoutItem {
@@ -51,6 +64,9 @@ export interface LayoutItem {
   quick_info?: Record<string, unknown> | null;
   monitoring_status?: string | null;
   alert_status?: string | null;
+  system_id?: number | null;
+  unique_code?: string | null;
+  lab_name?: string | null;
 }
 
 export interface BreadcrumbItem {
@@ -59,32 +75,54 @@ export interface BreadcrumbItem {
   item_type: string;
 }
 
-export interface LayoutSystem {
-  id: number;
-  host_name: string;
-  unique_code: string;
-  status: 'operational' | 'faulty' | 'maintenance' | 'offline';
-  position_x: number;
-  position_y: number;
-  width: number;
-  height: number;
-  lab_name: string;
-  orientation?: 'horizontal' | 'vertical';
-  last_boot?: string | null;
-}
-
-export interface LabZone {
+/** One child on the layout page (GET layout/view/). */
+export interface LayoutChild {
   id: number;
   name: string;
-  position_x: number;
-  position_y: number;
-  width: number;
-  height: number;
-  systems: LayoutSystem[];
+  item_type: string;
+  x: number;
+  y: number;
+  // devices
+  status?: string | null;
+  online?: boolean;
+  alert?: 'fault' | 'request' | null;
+  system_id?: number | null;
+  code?: string | null;
+  hub?: boolean;
+  // containers
+  child_count?: number;
+  lab_id?: number;
 }
 
-export interface LayoutData {
-  labs: LabZone[];
+export interface LayoutAssignment {
+  id: number;
+  user_id: number;
+  username: string;
+  role_type: 'incharge' | 'assistant';
+  start_date: string | null;
+  end_date: string | null;
+}
+
+export interface LayoutView {
+  node: BreadcrumbItem | null;
+  crumbs: BreadcrumbItem[];
+  lab: {
+    id: number;
+    name: string;
+    code: string | null;
+    location: string | null;
+    assignments?: LayoutAssignment[];
+  } | null;
+  children: LayoutChild[];
+  can: { edit: boolean; child_types: string[]; assign: boolean };
+}
+
+export interface LayoutTreeNode {
+  name: string;
+  item_type: string;
+  position_x?: number;
+  position_y?: number;
+  children?: LayoutTreeNode[];
 }
 
 export interface Lab {
@@ -97,31 +135,25 @@ export interface Lab {
   quick_info: Record<string, unknown>;
   layout_item_id: number | null;
   layout_item_name: string | null;
-  floor_id: number | null;
-  parent_name: string | null;
-  building_name: string | null;
+  floor_id?: number | null;
+  parent_name?: string | null;
+  building_name?: string | null;
   systems_count: number;
-  current_incharge: CurrentAssignment | null;
-  current_assistant: CurrentAssignment | null;
-  current_incharges?: CurrentAssignment[];
-  current_assistants?: CurrentAssignment[];
+  current_incharge?: CurrentAssignment | null;
+  current_assistant?: CurrentAssignment | null;
 }
 
 // ─── Faults ───────────────────────────────────────────────────────────────────
 
 export type FaultType = 'Hardware' | 'Software' | 'Network';
 
-export type FaultStatus =
-  | 'unaddressed'
-  | 'in-progress'
-  | 'scheduled'
-  | 'resolved'
-  | 'ignored';
+export type FaultStatus = 'unaddressed' | 'in-progress' | 'scheduled' | 'resolved' | 'ignored';
 
 export interface FaultReport {
   fault_id: number;
   system_name: number;
   system_host_name: string;
+  system_item_id: number | null;
   lab_name?: string;
   reported_by: number;
   reported_by_username: string;
@@ -158,16 +190,12 @@ export interface LayoutItemCreateRequest {
   parent?: number | null;
   position_x?: number;
   position_y?: number;
-  width?: number;
-  height?: number;
 }
 
 export interface LayoutItemUpdateRequest {
   name?: string;
   position_x?: number;
   position_y?: number;
-  width?: number;
-  height?: number;
 }
 
 export interface ResourceCreateRequest {
@@ -198,7 +226,7 @@ export interface ContactRequest {
   message: string;
 }
 
-// ─── Resources ────────────────────────────────────────────────────────────────
+// ─── Resource requests ────────────────────────────────────────────────────────
 
 export type ResourceStatus = 'Pending' | 'Fulfilled' | 'Denied';
 
@@ -206,6 +234,7 @@ export interface ResourceRequest {
   resource_id: number;
   system_name: number;
   system_host_name: string;
+  system_item_id: number | null;
   lab_name?: string;
   requested_by: number;
   requested_by_username: string;
@@ -223,19 +252,6 @@ export interface ResourceRequest {
   } | null;
 }
 
-export interface ResourceItem {
-  id: number;
-  name: string;
-  resource_type: 'projector' | 'printer' | 'scanner' | 'router' | 'switch' | 'ups' | 'other';
-  status: 'available' | 'in_use' | 'maintenance' | 'faulty';
-  lab: number | null;
-  lab_name: string | null;
-  description: string;
-  last_checked: string | null;
-  checked_by: number | null;
-  checked_by_username: string | null;
-}
-
 // ─── Notifications ────────────────────────────────────────────────────────────
 
 export type NotificationRelatedTo =
@@ -244,7 +260,8 @@ export type NotificationRelatedTo =
   | 'resource_request'
   | 'resource_status_update'
   | 'admin_message'
-  | 'system_alert';
+  | 'system_alert'
+  | 'layout_change';
 
 export interface NotificationItem {
   id: number;
@@ -257,19 +274,6 @@ export interface NotificationItem {
   target_url: string | null;
   is_read: boolean;
   created_at: string;
-}
-
-export interface Notification {
-  id: number;
-  sender: number;
-  sender_username: string;
-  message: string;
-  notification_type: 'broadcast' | 'assignment' | 'fault_update' | 'system_alert' | 'info';
-  created_at: string;
-  is_read: boolean;
-  read_at: string | null;
-  related_fault: number | null;
-  related_assignment: number | null;
 }
 
 // ─── Pagination ───────────────────────────────────────────────────────────────
@@ -322,28 +326,6 @@ export interface PrivilegesConfigUpdateRequest {
   max_assistants_per_lab?: number;
 }
 
-export interface Assignment {
-  id: number;
-  user: number;
-  username: string;
-  user_role: string;
-  lab: number;
-  lab_name: string;
-  start_date: string | null;
-  end_date: string | null;
-  is_active: boolean;
-}
-
-export interface AssignmentCreateRequest {
-  user: number;
-  lab: number;
-  role_type?: string;
-  start_date?: string | null;
-  end_date?: string | null;
-}
-
-// ─── Monitoring Configuration ─────────────────────────────────────────────────
-
 export interface MonitoringConfig {
   heartbeat_interval_minutes: number;
   offline_detection_threshold_minutes: number;
@@ -357,7 +339,7 @@ export interface MonitoringConfigUpdateRequest {
   max_log_retention_days?: number;
 }
 
-// ─── Monitoring / System Info ─────────────────────────────────────────────────
+// ─── Monitoring ───────────────────────────────────────────────────────────────
 
 export interface GpuStat {
   gpu_id: number;
@@ -401,9 +383,10 @@ export interface SystemInfo {
   disk_write_bytes: number | null;
   bytes_sent: number | null;
   bytes_received: number | null;
-  top_processes: unknown;
-  users_count: number | null;
-  logged_in_users: string | null;
+  /** Absent for Lab Incharge (not sent by the server). */
+  top_processes?: unknown;
+  users_count?: number | null;
+  logged_in_users?: string | null;
   gpu_available?: boolean | null;
   gpu_stats?: GpuStat[] | null;
   boot_time: number | null;
@@ -412,78 +395,131 @@ export interface SystemInfo {
   today_uptime_formatted: string | null;
   today_date: string | null;
   timestamp: string;
-  ram_usage?: number | null;
-  disk_usage?: number | null;
+  health_state?: string | null;
 }
 
 export interface MonitoringHistoryResponse {
   history: SystemInfo[];
 }
 
-export interface MonitoringItem {
-  id: number;
+/** One row of the Machines page (GET monitoring/). */
+export interface MachineRow {
   hostname: string;
-  last_boot_time: string | null;
-  total_uptime_minutes: number;
-  status: 'online' | 'offline';
-  current_session_start: string | null;
-  boot_count_today: number;
+  state: 'online' | 'offline' | 'unknown';
+  last_seen: string | null;
+  lab_id: number | null;
+  lab_name: string | null;
+  item_id: number | null;
+  system_status: string | null;
+  ip_address: string | null;
+  cpu: number | null;
+  ram: number | null;
+  disk: number | null;
+  gpu: number | null;
+  uptime_today: number | null;
 }
 
-export interface MonitoringResponse {
-  data: MonitoringItem[];
-  last_updated: string;
-}
+// ─── Home (role-specific) ─────────────────────────────────────────────────────
 
-// ─── Dashboard ────────────────────────────────────────────────────────────────
+export type AttentionReason = 'no_assistant' | 'no_incharge' | 'critical_faults' | 'stale_work' | 'many_offline';
 
-export interface DashboardFilterParams {
-  building_id?: number;
-  floor_id?: number;
-  room_id?: number;
-  start_date?: string;
-  end_date?: string;
-}
-
-export interface DashboardSystemMetrics {
-  total: number;
-  functional: number;
-  critical: number;
-  active: number;
-  functional_pct: number;
-  critical_pct: number;
-  active_pct: number;
-  utilization_pct: number;
-}
-
-export interface DashboardActivityItem {
-  type: 'fault' | 'resource';
+export interface LabHealth {
   id: number;
-  title: string;
-  subtitle: string;
-  status: string;
-  time: string;
-  user: string;
-  assignee: string | null;
+  name: string;
+  code: string | null;
+  room_id: number | null;
+  location: string | null;
+  systems: number;
+  offline: number;
+  non_functional: number;
+  open_faults: number;
+  stale_faults: number;
+  critical_faults: number;
+  pending_requests: number;
+  stale_requests: number;
+  has_incharge: boolean;
+  has_assistant: boolean;
+  attention: AttentionReason[];
 }
 
-export interface DashboardMetrics {
-  systems: DashboardSystemMetrics;
-  faults: { total: number; open: number };
-  resources: { total: number; fulfilled: number; pending: number };
-  labs_total: number;
-  fault_trend: { month: string; count: number }[];
-  resource_trend: { month: string; count: number }[];
-  fault_by_type: Record<string, number>;
-  fault_by_status: Record<string, number>;
-  recent_activity: DashboardActivityItem[];
-  today?: {
-    faults_reported: number;
-    faults_resolved: number;
-    resources_requested: number;
-    resources_fulfilled: number;
-  };
+export interface WorkFault {
+  id: number;
+  host: string;
+  item_id: number | null;
+  lab: string | null;
+  lab_id: number | null;
+  risk: number;
+  status: FaultStatus;
+  type: FaultType;
+  summary: string;
+  reported_at: string;
+  age_days: number | null;
+  reported_by: string;
+  resolved_at: string | null;
 }
+
+export interface WorkRequest {
+  id: number;
+  host: string;
+  item_id: number | null;
+  lab: string | null;
+  lab_id: number | null;
+  name: string;
+  quantity: number;
+  status: ResourceStatus;
+  requested_at: string;
+  age_days: number | null;
+  requested_by: string;
+  provided_at: string | null;
+}
+
+export interface OfflineMachine {
+  system_id: number;
+  host: string;
+  item_id: number | null;
+  lab_id: number;
+  lab: string | null;
+  status: string | null;
+  last_seen: string | null;
+}
+
+export interface AdminHome {
+  role: 'Administrator';
+  totals: {
+    labs: number;
+    labs_needing_attention: number;
+    systems: number;
+    offline: number;
+    open_faults: number;
+    pending_requests: number;
+  };
+  labs_needing_attention: LabHealth[];
+  stale_faults: WorkFault[];
+  stale_requests: WorkRequest[];
+  unassigned_work: { faults: number; requests: number; labs_without_assistant: number };
+  waiting_accounts: { count: number; recent: { id: number; username: string; date_joined: string }[] };
+  spending: { this_month: number; last_month: number; pending_requests: number };
+  stale_after_days: number;
+}
+
+export interface AssistantHome {
+  role: 'Lab Assistant';
+  labs: LabHealth[];
+  faults: { count: number; items: WorkFault[] };
+  requests: { count: number; items: WorkRequest[] };
+  offline: { count: number; items: OfflineMachine[] };
+  stale_after_days: number;
+}
+
+export interface InchargeHome {
+  role: 'Lab Incharge';
+  labs: LabHealth[];
+  my_faults: WorkFault[];
+  my_requests: WorkRequest[];
+  stale_after_days: number;
+}
+
+export type HomePayload = AdminHome | AssistantHome | InchargeHome;
 
 // ─── Reports ──────────────────────────────────────────────────────────────────
 
@@ -559,27 +595,7 @@ export interface ReportsDetailData {
   resources: ReportsDetailResource[];
 }
 
-// ─── User Management ──────────────────────────────────────────────────────────
-
-export interface UserManagementItem {
-  id: number;
-  username: string;
-  email: string;
-  role: Role;
-  is_active: boolean;
-  date_joined: string;
-  current_assignments: CurrentAssignment[];
-}
-
-export interface UserRoleUpdateRequest {
-  role: string;
-}
-
-export interface UserActiveToggleRequest {
-  is_active: boolean;
-}
-
-// ─── Analytics Drilldown ────────────────────────────────────────────────────────
+// ─── Analytics drill-down ─────────────────────────────────────────────────────
 
 export interface AnalyticsYearData {
   year: number;

@@ -3,24 +3,20 @@ import { Suspense, lazy, useEffect } from 'react';
 import { useAuthStore } from '@/store/authStore';
 import AppLayout from '@/components/layout/AppLayout';
 import LoadingScreen from '@/components/common/LoadingScreen';
-
-import type { User } from '@/types';
+import { canOpen, type PageKey } from '@/lib/access';
 
 const LoginPage = lazy(() => import('@/pages/auth/LoginPage'));
-const SignUpPage = lazy(() => import('@/pages/auth/SignUpPage'));
 const LandingPage = lazy(() => import('@/pages/landing/LandingPage'));
-const DashboardPage = lazy(() => import('@/pages/dashboard/DashboardPage'));
+const HomePage = lazy(() => import('@/pages/home/HomePage'));
 const LayoutPage = lazy(() => import('@/pages/layout/LayoutPage'));
-const FaultsPage = lazy(() => import('@/pages/faults/FaultsPage'));
-const ResourcesPage = lazy(() => import('@/pages/resources/ResourcesPage'));
-const ReportsPage = lazy(() => import('@/pages/reports/ReportsPage'));
-const MonitoringPage = lazy(() => import('@/pages/monitoring/MonitoringPage'));
 const SystemDetailPage = lazy(() => import('@/pages/system/SystemDetailPage'));
-const UsersPage = lazy(() => import('@/pages/users/UsersPage'));
-const AdminSettingsPage = lazy(() => import('@/pages/admin/AdminSettingsPage'));
+const FaultsPage = lazy(() => import('@/pages/faults/FaultsPage'));
+const RequestsPage = lazy(() => import('@/pages/requests/RequestsPage'));
+const MachinesPage = lazy(() => import('@/pages/machines/MachinesPage'));
+const ReportsPage = lazy(() => import('@/pages/reports/ReportsPage'));
+const PeoplePage = lazy(() => import('@/pages/people/PeoplePage'));
+const SettingsPage = lazy(() => import('@/pages/settings/SettingsPage'));
 const ProfilePage = lazy(() => import('@/pages/profile/ProfilePage'));
-
-type Role = User['role'];
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, isInitialized } = useAuthStore();
@@ -35,12 +31,17 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function RoleRoute({ children, allowedRoles }: { children: React.ReactNode; allowedRoles: Role[] }) {
-  const { user, isInitialized } = useAuthStore();
-  if (!isInitialized) return <LoadingScreen />;
-  if (!user) return <Navigate to="/login" replace />;
-  if (!allowedRoles.includes(user.role)) return <Navigate to="/app/dashboard" replace />;
+/** Pages a role may not open send the user home (the server refuses the data anyway). */
+function Allow({ page, children }: { page: PageKey; children: React.ReactNode }) {
+  const role = useAuthStore((s) => s.user?.role);
+  if (!canOpen(role, page)) return <Navigate to="/app" replace />;
   return <>{children}</>;
+}
+
+/** Old URLs (bookmarks, stored notification links) keep working, query included. */
+function Moved({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate to={`${to}${search}`} replace />;
 }
 
 export default function App() {
@@ -59,44 +60,42 @@ export default function App() {
           {/* Public */}
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/signup" element={<SignUpPage />} />
+          <Route path="/signup" element={<Navigate to="/login" replace />} />
 
-          {/* Protected app */}
-          <Route
-            path="/app"
-            element={
-              <ProtectedRoute>
-                <AppLayout />
-              </ProtectedRoute>
-            }
-          >
-            <Route index element={<Navigate to="/app/dashboard" replace />} />
-            <Route path="dashboard" element={<DashboardPage />} />
-            <Route path="layout" element={<LayoutPage />} />
-            <Route path="layout/:id" element={<LayoutPage />} />
-            <Route path="faults" element={<FaultsPage />} />
-            <Route path="resources" element={<ResourcesPage />} />
-            <Route path="reports" element={<RoleRoute allowedRoles={['Administrator', 'Lab Assistant']}><ReportsPage /></RoleRoute>} />
-            <Route path="monitoring" element={<RoleRoute allowedRoles={['Administrator', 'Lab Incharge', 'Lab Assistant']}><MonitoringPage /></RoleRoute>} />
-            <Route path="system/:itemId" element={<SystemDetailPage />} />
-            <Route path="users" element={<RoleRoute allowedRoles={['Administrator']}><UsersPage /></RoleRoute>} />
-            <Route path="admin" element={<RoleRoute allowedRoles={['Administrator']}><AdminSettingsPage /></RoleRoute>} />
-            {/* Admin Controls removed (broadcast lives in notifications); oversight merged into Reports */}
-            <Route path="admin-controls" element={<Navigate to="/app/admin" replace />} />
-            <Route path="admin-oversight" element={<Navigate to="/app/reports" replace />} />
+          {/* Signed-in app */}
+          <Route path="/app" element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
+            {/* Home renders the "waiting for access" screen for No Roles accounts. */}
+            <Route index element={<HomePage />} />
+            <Route path="layout" element={<Allow page="layout"><LayoutPage /></Allow>} />
+            <Route path="layout/:id" element={<Allow page="layout"><LayoutPage /></Allow>} />
+            <Route path="system/:itemId" element={<Allow page="machine"><SystemDetailPage /></Allow>} />
+            <Route path="faults" element={<Allow page="faults"><FaultsPage /></Allow>} />
+            <Route path="requests" element={<Allow page="requests"><RequestsPage /></Allow>} />
+            <Route path="machines" element={<Allow page="machines"><MachinesPage /></Allow>} />
+            <Route path="reports" element={<Allow page="reports"><ReportsPage /></Allow>} />
+            <Route path="people" element={<Allow page="people"><PeoplePage /></Allow>} />
+            <Route path="settings" element={<Allow page="settings"><SettingsPage /></Allow>} />
             <Route path="profile" element={<ProfilePage />} />
+
+            {/* Renamed pages */}
+            <Route path="dashboard" element={<Moved to="/app" />} />
+            <Route path="resources" element={<Moved to="/app/requests" />} />
+            <Route path="monitoring" element={<Moved to="/app/machines" />} />
+            <Route path="users" element={<Moved to="/app/people" />} />
+            <Route path="admin" element={<Moved to="/app/settings" />} />
+            <Route path="admin-controls" element={<Moved to="/app/settings" />} />
+            <Route path="admin-oversight" element={<Moved to="/app/reports" />} />
+            <Route path="*" element={<Navigate to="/app" replace />} />
           </Route>
 
-          {/* Legacy redirects */}
-          <Route path="/dashboard" element={<Navigate to="/app/dashboard" replace />} />
+          {/* Legacy top-level redirects */}
+          <Route path="/dashboard" element={<Navigate to="/app" replace />} />
           <Route path="/layout" element={<Navigate to="/app/layout" replace />} />
           <Route path="/faults" element={<Navigate to="/app/faults" replace />} />
-          <Route path="/resources" element={<Navigate to="/app/resources" replace />} />
+          <Route path="/resources" element={<Navigate to="/app/requests" replace />} />
           <Route path="/reports" element={<Navigate to="/app/reports" replace />} />
-          <Route path="/monitoring" element={<Navigate to="/app/monitoring" replace />} />
-          <Route path="/users" element={<Navigate to="/app/users" replace />} />
-          <Route path="/admin-controls" element={<Navigate to="/app/admin-controls" replace />} />
-          <Route path="/admin-oversight" element={<Navigate to="/app/admin-oversight" replace />} />
+          <Route path="/monitoring" element={<Navigate to="/app/machines" replace />} />
+          <Route path="/users" element={<Navigate to="/app/people" replace />} />
 
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

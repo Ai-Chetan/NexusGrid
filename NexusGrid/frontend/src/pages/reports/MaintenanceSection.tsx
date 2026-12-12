@@ -3,7 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Download, FileText, Monitor, Printer, Wrench, Calendar } from 'lucide-react';
 import { adminApi, labsApi, privilegesApi, reportsApi } from '@/lib/api';
 import { buildCsvSection, downloadCsv } from '@/lib/csv';
-import { generatePdfReport } from '@/lib/pdfReport';
+// jsPDF loads only when a PDF is generated.
+const generatePdfReport = (opts: import('@/lib/pdfReport').PdfReportOptions) =>
+  import('@/lib/pdfReport').then((m) => m.generatePdfReport(opts));
 import { useAuthStore } from '@/store/authStore';
 import toast from 'react-hot-toast';
 import type { Lab } from '@/types';
@@ -88,14 +90,14 @@ export default function MaintenanceSection() {
 
   const { data: allLabs = [] } = useQuery<Lab[]>({
     queryKey: ['labs'],
-    queryFn: () => labsApi.list().then((r) => r.data),
+    queryFn: () => labsApi.list(),
     enabled: isAdmin,
     staleTime: 10 * 60 * 1000,
   });
 
   const { data: myAssignments = [] } = useQuery({
     queryKey: ['my-assignments'],
-    queryFn: () => privilegesApi.getAssignments().then((r) => r.data as { id: number; lab: number; lab_name: string }[]),
+    queryFn: () => privilegesApi.getAssignments(),
     enabled: !isAdmin,
     staleTime: 5 * 60 * 1000,
   });

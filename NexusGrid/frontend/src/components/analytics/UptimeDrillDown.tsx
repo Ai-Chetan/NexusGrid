@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts';
 import { layoutApi } from '../../lib/apiClient';
 import { ChevronRight, ArrowLeft, Loader2, Monitor, FileDown } from 'lucide-react';
-import { generatePdfReport } from '../../lib/pdfReport';
 import type { PdfReportOptions } from '../../lib/pdfReport';
 import type { 
   AnalyticsYearlyResponse, 
@@ -163,7 +162,7 @@ export function UptimeDrillDown({ itemId, hostname }: Props) {
       });
     }
 
-    generatePdfReport(opts);
+    void import('../../lib/pdfReport').then((m) => m.generatePdfReport(opts));
   };
 
   const renderBreadcrumbs = () => {

@@ -1,9 +1,9 @@
 import axios from 'axios';
 import { getCSRFToken } from '@/utils/csrf';
 import type {
-  ContactRequest, FaultCreateRequest, FaultStatusUpdateRequest,
-  LayoutItemCreateRequest, LayoutItemUpdateRequest,
-  ResourceCreateRequest, ResourceStatusUpdateRequest, UserUpdateRequest,
+  ContactRequest, FaultCreateRequest, FaultStatusUpdateRequest, HomePayload, Lab, LabAssignment,
+  LayoutItemCreateRequest, LayoutItemUpdateRequest, LayoutTreeNode, LayoutView, ListResponse, MeResponse,
+  ResourceCreateRequest, ResourceStatusUpdateRequest, SimpleSystem, UserUpdateRequest,
 } from '@/types';
 
 const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim();
@@ -17,19 +17,6 @@ const apiClient = axios.create({
   headers: { 'Content-Type': 'application/json' },
   timeout: 15_000,
 });
-
-// Backend list endpoints now return a pagination envelope ({results:[...]}).
-// Unwrap transparently so callers keep receiving a plain array in `data`.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function unwrapList(promise: Promise<any>): Promise<any> {
-  return promise.then((res) => {
-    const data = res.data as { results?: unknown };
-    if (data && Array.isArray(data.results)) {
-      res.data = data.results;
-    }
-    return res;
-  });
-}
 
 apiClient.interceptors.request.use((config) => {
   const method = config.method?.toUpperCase() ?? '';
@@ -48,89 +35,65 @@ apiClient.interceptors.response.use(
     // 401 = session expired (logout); 403 = permission denied (keep session).
     if (err.response?.status === 401) {
       window.dispatchEvent(new Event('auth:unauthorized'));
-    } else if (err.response?.status === 403) {
-      window.dispatchEvent(new Event('auth:forbidden'));
     }
     return Promise.reject(err);
   },
 );
 
+/** Complete lists ({count, results}) — the server returns every row in scope. */
+const list = <T>(url: string, params?: Record<string, unknown>) =>
+  apiClient.get<ListResponse<T>>(url, { params }).then((r) => r.data.results);
+
 // ─── Auth ─────────────────────────────────────────────────────────────────────
+// Accounts are created by administrators; there is no signup call.
 export const authApi = {
-  me: () => apiClient.get('/auth/me/'),
-  login: (data: { username: string; password: string }) =>
-    apiClient.post('/auth/login/', data),
+  me: () => apiClient.get<MeResponse>('/auth/me/'),
+  login: (data: { username: string; password: string }) => apiClient.post<MeResponse>('/auth/login/', data),
   logout: () => apiClient.post('/auth/logout/'),
-  register: (data: {
-    username: string;
-    email: string;
-    password: string;
-    confirm_password: string;
-  }) => apiClient.post('/auth/register/', data),
-  signupRequestOtp: (data: {
-    username: string;
-    email: string;
-    password: string;
-    confirm_password: string;
-  }) => apiClient.post('/auth/signup-otp/', data),
-  signupVerifyOtp: (data: { otp: string }) =>
-    apiClient.post('/auth/signup-verify/', data),
-  forgotPasswordRequest: (data: { email: string }) =>
-    apiClient.post('/auth/forgot-password/', data),
+  forgotPasswordRequest: (data: { email: string }) => apiClient.post('/auth/forgot-password/', data),
   forgotPasswordVerify: (data: { otp: string; new_password: string; confirm_password: string }) =>
     apiClient.post('/auth/forgot-password-verify/', data),
 };
 
-// ─── Dashboard ────────────────────────────────────────────────────────────────
-export const dashboardApi = {
-  metrics: (params?: {
-    building_id?: number;
-    floor_id?: number;
-    room_id?: number;
-    start_date?: string;
-    end_date?: string;
-  }) => apiClient.get('/dashboard/metrics/', { params }),
+// ─── Home & notifications ─────────────────────────────────────────────────────
+export const homeApi = {
+  get: () => apiClient.get<HomePayload>('/home/').then((r) => r.data),
 };
 
 export const notificationsApi = {
   list: (params?: { unread?: boolean; page?: number; page_size?: number }) =>
     apiClient.get('/notifications/', { params }),
-  update: (id: number, data: { is_read: boolean }) =>
-    apiClient.patch(`/notifications/${id}/`, data),
-  clear: (scope: 'all' | 'unread' | 'read' = 'all') =>
-    apiClient.delete('/notifications/', { params: { scope } }),
-  createAdminMessage: (data: {
-    message: string;
-    recipient_ids?: number[];
-    send_to_all?: boolean;
-    target_url?: string;
-  }) => apiClient.post('/notifications/', data),
+  update: (id: number, data: { is_read: boolean }) => apiClient.patch(`/notifications/${id}/`, data),
+  clear: (scope: 'all' | 'unread' | 'read' = 'all') => apiClient.delete('/notifications/', { params: { scope } }),
+  markAllRead: () => apiClient.post('/notifications/mark-read-all/'),
+  broadcast: (message: string) => apiClient.post('/notifications/', { message, send_to_all: true }),
 };
 
 // ─── Layout ───────────────────────────────────────────────────────────────────
 export const layoutApi = {
-  getItems: (params?: { parent_id?: number | null }) =>
-    apiClient.get('/layout/items/', { params }),
+  view: (parentId: number | null) =>
+    apiClient.get<LayoutView>('/layout/view/', { params: parentId == null ? undefined : { parent_id: parentId } })
+      .then((r) => r.data),
   getItem: (id: number) => apiClient.get(`/layout/items/${id}/`),
-  createItem: (data: LayoutItemCreateRequest) =>
-    apiClient.post('/layout/items/', data),
-  updateItem: (id: number, data: LayoutItemUpdateRequest) =>
-    apiClient.patch(`/layout/items/${id}/`, data),
+  createItem: (data: LayoutItemCreateRequest) => apiClient.post('/layout/items/', data),
+  updateItem: (id: number, data: LayoutItemUpdateRequest) => apiClient.patch(`/layout/items/${id}/`, data),
   deleteItem: (id: number, force = false) =>
     apiClient.delete(`/layout/items/${id}/`, { params: force ? { force: 'true' } : undefined }),
+  /** Quick build / paste: the whole tree is created in one transaction. */
+  bulkCreate: (parent: number | null, items: LayoutTreeNode[]) =>
+    apiClient.post<{ created: number; ids: number[] }>('/layout/items/bulk/', { parent, items }).then((r) => r.data),
+  /** Save staged moves, renames and deletes in one transaction. */
+  bulkSave: (updates: ({ id: number } & LayoutItemUpdateRequest)[], deletes: number[]) =>
+    apiClient.patch('/layout/items/bulk/', { updates, deletes }).then((r) => r.data),
   getBreadcrumb: (id: number) => apiClient.get(`/layout/breadcrumb/${id}/`),
-  getSystems: () => unwrapList(apiClient.get('/layout/systems/')),
-  updateSystemStatus: (systemId: number, status: string) =>
-    apiClient.patch(`/layout/systems/${systemId}/`, { status }),
-  getItemMonitoring: (itemId: number) =>
-    apiClient.get('/monitoring/', { params: { item_id: itemId } }),
+  getSystems: (params?: { lab_id?: number }) => list<SimpleSystem>('/layout/systems/', params),
+  lookupSystem: (code: string) =>
+    apiClient.get<SimpleSystem>('/layout/systems/lookup/', { params: { code } }).then((r) => r.data),
+  updateSystemStatus: (systemId: number, status: string) => apiClient.patch(`/layout/systems/${systemId}/`, { status }),
+  getItemMonitoring: (itemId: number) => apiClient.get('/monitoring/', { params: { item_id: itemId } }),
   getItemMonitoringHistory: (itemId: number, limit = 72) =>
     apiClient.get('/monitoring/history/', { params: { item_id: itemId, limit } }),
-  getItemUptimeMonthly: (itemId: number, months = 6) =>
-    apiClient.get('/monitoring/uptime/', { params: { item_id: itemId, months } }),
-    
-  getAnalyticsYearly: (itemId: number) =>
-    apiClient.get('/monitoring/analytics/yearly/', { params: { item_id: itemId } }),
+  getAnalyticsYearly: (itemId: number) => apiClient.get('/monitoring/analytics/yearly/', { params: { item_id: itemId } }),
   getAnalyticsMonthly: (itemId: number, year: number) =>
     apiClient.get('/monitoring/analytics/monthly/', { params: { item_id: itemId, year } }),
   getAnalyticsDaily: (itemId: number, year: number, month: number) =>
@@ -139,23 +102,18 @@ export const layoutApi = {
     apiClient.get('/monitoring/analytics/intraday/', { params: { item_id: itemId, date } }),
 };
 
-// ─── Faults ───────────────────────────────────────────────────────────────────
+// ─── Faults & requests ────────────────────────────────────────────────────────
 export const faultsApi = {
-  list: (params?: Record<string, unknown>, signal?: AbortSignal) =>
-    apiClient.get('/faults/', { params, signal }),
+  list: (params?: Record<string, unknown>, signal?: AbortSignal) => apiClient.get('/faults/', { params, signal }),
   create: (data: FaultCreateRequest) => apiClient.post('/faults/', data),
-  updateStatus: (id: number, data: FaultStatusUpdateRequest) =>
-    apiClient.patch(`/faults/${id}/`, data),
+  update: (id: number, data: FaultStatusUpdateRequest) => apiClient.patch(`/faults/${id}/`, data),
   delete: (id: number) => apiClient.delete(`/faults/${id}/`),
 };
 
-// ─── Resources ────────────────────────────────────────────────────────────────
 export const resourcesApi = {
-  list: (params?: Record<string, unknown>, signal?: AbortSignal) =>
-    apiClient.get('/resources/', { params, signal }),
+  list: (params?: Record<string, unknown>, signal?: AbortSignal) => apiClient.get('/resources/', { params, signal }),
   create: (data: ResourceCreateRequest) => apiClient.post('/resources/', data),
-  updateStatus: (id: number, data: ResourceStatusUpdateRequest) =>
-    apiClient.patch(`/resources/${id}/`, data),
+  update: (id: number, data: ResourceStatusUpdateRequest) => apiClient.patch(`/resources/${id}/`, data),
   delete: (id: number) => apiClient.delete(`/resources/${id}/`),
 };
 
@@ -163,7 +121,7 @@ export const resourcesApi = {
 export const reportsApi = {
   get: (params?: { building_id?: number; floor_id?: number; lab_id?: number; start_date?: string; end_date?: string }) =>
     apiClient.get('/reports/', { params }),
-  details: (params?: { building_id?: number; floor_id?: number; lab_id?: number; room_id?: number; start_date?: string; end_date?: string }) =>
+  details: (params?: { building_id?: number; floor_id?: number; lab_id?: number; start_date?: string; end_date?: string }) =>
     apiClient.get('/reports/details/', { params }),
   maintenanceSummary: (params?: { period?: 'weekly' | 'monthly'; start?: string; end?: string; user_id?: number; lab_id?: number }) =>
     apiClient.get('/reports/maintenance-summary/', { params }),
@@ -172,25 +130,19 @@ export const reportsApi = {
   pcStatus: () => apiClient.get('/reports/pc-status/'),
 };
 
-// ─── Admin oversight & budgeting ────────────────────────────────────────────────
 export const adminApi = {
-  staffActivity: (params?: { start?: string; end?: string }) =>
-    apiClient.get('/admin/staff-activity/', { params }),
-  taskSheet: (params: { user_id: number; start: string; end: string }) =>
-    apiClient.get('/admin/task-sheet/', { params }),
-  budgetSummary: (params?: { start?: string; end?: string }) =>
-    apiClient.get('/admin/budget-summary/', { params }),
+  staffActivity: (params?: { start?: string; end?: string }) => apiClient.get('/admin/staff-activity/', { params }),
+  taskSheet: (params: { user_id: number; start: string; end: string }) => apiClient.get('/admin/task-sheet/', { params }),
+  budgetSummary: (params?: { start?: string; end?: string }) => apiClient.get('/admin/budget-summary/', { params }),
 };
 
-// ─── Labs ─────────────────────────────────────────────────────────────────────
-
+// ─── Labs, monitoring ─────────────────────────────────────────────────────────
 export const labsApi = {
-  list: () => unwrapList(apiClient.get('/layout/labs/')),
+  list: () => list<Lab>('/layout/labs/'),
 };
 
-// ─── Monitoring ───────────────────────────────────────────────────────────────
 export const monitoringApi = {
-  latest: () => apiClient.get('/monitoring/'),
+  machines: () => apiClient.get('/monitoring/').then((r) => r.data),
   getConfig: () => apiClient.get('/monitoring/config/'),
   updateConfig: (data: {
     heartbeat_interval_minutes?: number;
@@ -199,28 +151,26 @@ export const monitoringApi = {
   }) => apiClient.patch('/monitoring/config/', data),
 };
 
-// ─── Users ────────────────────────────────────────────────────────────────────
+// ─── People & assignments (admin) ─────────────────────────────────────────────
+export interface NewAssignment {
+  lab: number;
+  role_type: 'incharge' | 'assistant';
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
 export const usersApi = {
-  list: (params?: { role?: string }) => unwrapList(apiClient.get('/users/', { params })),
-  create: (data: { username: string; email: string; password: string; role: string }) =>
+  list: (params?: { role?: string }) => apiClient.get('/users/', { params }),
+  create: (data: { username: string; email: string; password: string; role: string; assignments?: NewAssignment[] }) =>
     apiClient.post('/users/create/', data),
-  update: (id: number, data: UserUpdateRequest) =>
-    apiClient.patch(`/users/${id}/`, data),
+  update: (id: number, data: UserUpdateRequest) => apiClient.patch(`/users/${id}/`, data),
   delete: (id: number) => apiClient.delete(`/users/${id}/`),
   privilegesStats: () => apiClient.get('/privileges/stats/'),
 };
 
-// ─── Privileges ───────────────────────────────────────────────────────────────
 export const privilegesApi = {
-  getAssignments: (labId?: number) =>
-    unwrapList(apiClient.get('/privileges/assignments/', labId ? { params: { lab_id: labId } } : undefined)),
-  createAssignment: (data: {
-    lab: number;
-    user: number;
-    role_type: 'incharge' | 'assistant';
-    start_date?: string | null;
-    end_date?: string | null;
-  }) => apiClient.post('/privileges/assignments/', data),
+  getAssignments: (params?: { lab_id?: number; user_id?: number }) => list<LabAssignment>('/privileges/assignments/', params),
+  createAssignment: (data: NewAssignment & { user: number }) => apiClient.post('/privileges/assignments/', data),
   deleteAssignment: (id: number) => apiClient.delete(`/privileges/assignments/${id}/`),
   getConfig: () => apiClient.get('/privileges/config/'),
   updateConfig: (data: { max_labs_per_incharge?: number; max_labs_per_assistant?: number; max_incharges_per_lab?: number; max_assistants_per_lab?: number }) =>
@@ -230,12 +180,24 @@ export const privilegesApi = {
 // ─── Profile ──────────────────────────────────────────────────────────────────
 export const profileApi = {
   update: (data: { action: 'change_username' | 'change_email' | 'change_password'; new_value: string; current_password: string }) =>
-    apiClient.post('/profile/update/', data),
+    apiClient.post<MeResponse>('/profile/update/', data),
   deleteAccount: (password: string) => apiClient.delete('/profile/delete/', { data: { password } }),
 };
 
 export const contactApi = {
   submit: (data: ContactRequest) => apiClient.post('/contact/', data),
 };
+
+/** Human-readable error from a DRF response. */
+export function apiError(err: unknown, fallback: string): string {
+  const data = (err as { response?: { data?: unknown } })?.response?.data;
+  if (!data || typeof data !== 'object') return fallback;
+  const obj = data as Record<string, unknown>;
+  if (typeof obj.detail === 'string') return obj.detail;
+  const first = Object.values(obj)[0];
+  if (typeof first === 'string') return first;
+  if (Array.isArray(first) && typeof first[0] === 'string') return first[0];
+  return fallback;
+}
 
 export default apiClient;
