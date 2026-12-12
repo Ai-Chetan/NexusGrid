@@ -1,6 +1,15 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 
+
+class Role(models.TextChoices):
+    """The three working roles plus "No Roles" (an account with no access yet)."""
+    ADMINISTRATOR = 'Administrator', 'Administrator'
+    LAB_INCHARGE = 'Lab Incharge', 'Lab Incharge'
+    LAB_ASSISTANT = 'Lab Assistant', 'Lab Assistant'
+    NO_ROLES = 'No Roles', 'No Roles'
+
+
 class User(AbstractUser):
     # Remove unused fields
     first_name = None
@@ -9,17 +18,10 @@ class User(AbstractUser):
     # Keep email and ensure uniqueness
     email = models.EmailField(unique=True)
 
-    # Add custom role field
     role = models.CharField(
         max_length=20,
-        default='No Roles',
-        choices=[
-            ('Administrator', 'Administrator'),
-            ('Lab Incharge', 'Lab Incharge'),
-            ('Lab Assistant', 'Lab Assistant'),
-            ('Students', 'Students'),
-            ('No Roles', 'No Roles'),
-        ],
+        default=Role.NO_ROLES,
+        choices=Role.choices,
         db_index=True,
     )
 

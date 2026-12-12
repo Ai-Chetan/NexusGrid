@@ -106,6 +106,6 @@ means filtered to my labs (Admin: everything).
   now admin-only.
 - **Lab staff changes go through assignments only.** `instructor_ids` and
   `assistant_ids` on lab PATCH let an assistant reassign staff; they are gone.
-- **Students accounts become No Roles** (migration `login_manager.0002`). Their
+- **Students accounts become No Roles** (migration `login_manager.0003`). Their
   faults and requests stay and remain visible to admins and to the assistants
   of the affected labs.
