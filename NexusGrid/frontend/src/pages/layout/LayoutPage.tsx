@@ -1,1120 +1,459 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+/**
+ * System Layout.
+ *
+ * One request per level (GET layout/view/) returns the node, its breadcrumb
+ * (starting at the user's own lab for lab staff), its children with status,
+ * and what the user may do here. Edits are staged locally (move, rename,
+ * delete, with undo/redo) and saved in one atomic request.
+ */
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ChevronRight, Home, Plus, ChevronLeft,
-  Building2, Layers, DoorOpen, Monitor, Server, Network,
-  Wifi, Printer, Zap, HardDrive, Package, Loader2,
-  Copy, ClipboardPaste, Undo2, Redo2, AlertTriangle, PackageSearch,
-  Download,
+  ChevronRight, ClipboardPaste, Copy, Download, Grid3x3, Home, LayoutGrid, Loader2, Network, Pencil, Plus,
+  Redo2, Search, Trash2, Undo2, X, Zap,
 } from 'lucide-react';
-import QRCode from 'qrcode';
-import { layoutApi, faultsApi, resourcesApi, privilegesApi } from '@/lib/api';
-import { itemTypeLabel, cn, getChildTypes } from '@/lib/utils';
+import toast from 'react-hot-toast';
+import { apiError, layoutApi } from '@/lib/api';
+import { useAbilities } from '@/lib/access';
+import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/store/authStore';
-import type { LayoutItem, BreadcrumbItem, SimpleSystem } from '@/types';
-import Modal from '@/components/common/Modal';
 import EmptyState from '@/components/common/EmptyState';
 import ErrorState from '@/components/common/ErrorState';
-import { downloadQrPrintSheet } from '@/lib/qrPrint';
-import toast from 'react-hot-toast';
-import NetworkFlowView from './NetworkFlowView';
-import type { NetworkFlowViewRef } from './NetworkFlowView';
-import QuickCreateModal from './QuickCreateModal';
-import LabAssignmentSection from './LabAssignmentsPanel';
+import type { LayoutChild, LayoutTreeNode, LayoutView } from '@/types';
+import { CONTAINER_TYPES, STATE_STYLE, TYPE_LABEL, deviceState, iconFor, snap, tileSize, type DeviceState } from './itemMeta';
+import PlanCanvas, { autoPlace, type PlanItem } from './PlanCanvas';
+import {
+  AddItemModal, DeleteConfirm, LabStaff, PasteModal, QuickBuildModal, RenameModal, readClipboard, writeClipboard,
+  type Clipboard,
+} from './LayoutModals';
 
-// ─── Icon / colour maps ────────────────────────────────────────────────────────
-const typeIcons: Record<string, React.ElementType> = {
-  building: Building2, floor: Layers, room: DoorOpen,
-  computer: Monitor, server: Server, network_switch: Network,
-  router: Wifi, printer: Printer, ups: Zap, rack: HardDrive,
-};
-const typeColors: Record<string, string> = {
-  building:       'bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300',
-  floor:          'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300',
-  room:           'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300',
-  computer:       'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300',
-  server:         'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
-  network_switch: 'bg-cyan-100 dark:bg-cyan-900/30 text-cyan-700 dark:text-cyan-300',
-  router:         'bg-teal-100 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300',
-  printer:        'bg-pink-100 dark:bg-pink-900/30 text-pink-700 dark:text-pink-300',
-  ups:            'bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300',
-  rack:           'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
-};
-// ─── Quick Fault Modal ──────────────────────────────────────────────────────
-interface QuickFaultModalProps { item: LayoutItem; onClose: () => void; }
-function QuickFaultModal({ item, onClose }: QuickFaultModalProps) {
-  const qc = useQueryClient();
-  const [faultType, setFaultType] = useState('Hardware');
-  const [description, setDescription] = useState('');
-
-  const { data: systems = [], isLoading: systemsLoading } = useQuery({
-    queryKey: ['systems-list'],
-    queryFn: () => layoutApi.getSystems().then(r => r.data),
-    staleTime: 60_000,
-  });
-  const system = systems.find((s: SimpleSystem) => s.host_name.toLowerCase() === item.name.toLowerCase());
-
-  const mutation = useMutation({
-    mutationFn: (d: { system_id: number; fault_type: string; description: string }) =>
-      faultsApi.create(d),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['faults'] });
-      qc.invalidateQueries({ queryKey: ['layout-items'] });
-      toast.success('Fault reported!');
-      onClose();
-    },
-    onError: () => toast.error('Failed to report fault'),
-  });
-
-  return (
-    <Modal open onClose={onClose} title={`Report Fault for ${item.name}`} size="sm">
-      <div className="space-y-4">
-        {systemsLoading && <p className="text-xs text-slate-400 text-center">Loading…</p>}
-        {!systemsLoading && !system && (
-          <p className="text-xs text-amber-600 text-center">
-            No system record found for <strong>{item.name}</strong>. Fault cannot be created.
-          </p>
-        )}
-        {system && (
-          <>
-            <div>
-              <label className="label">Fault Type</label>
-              <select value={faultType} onChange={e => setFaultType(e.target.value)} className="input">
-                <option value="Hardware">Hardware</option>
-                <option value="Software">Software</option>
-                <option value="Network">Network</option>
-              </select>
-            </div>
-            <div>
-              <label className="label">Description</label>
-              <textarea
-                value={description}
-                onChange={e => setDescription(e.target.value)}
-                className="input min-h-[80px] resize-none"
-                placeholder="Describe the fault…"
-                rows={3}
-              />
-            </div>
-          </>
-        )}
-        <div className="flex gap-2 pt-1">
-          <button onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-          <button
-            onClick={() => system && mutation.mutate({ system_id: system.id, fault_type: faultType, description })}
-            disabled={!system || !description.trim() || mutation.isPending}
-            className="btn-danger flex-1 flex items-center justify-center gap-1.5"
-          >
-            {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <AlertTriangle className="w-4 h-4" />}
-            Report Fault
-          </button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-// ─── Quick Resource Modal ──────────────────────────────────────────────────
-interface QuickResourceModalProps { item: LayoutItem; onClose: () => void; }
-function QuickResourceModal({ item, onClose }: QuickResourceModalProps) {
-  const qc = useQueryClient();
-  const [resourceName, setResourceName] = useState('');
-  const [description, setDescription] = useState('');
-
-  const { data: systems = [], isLoading: systemsLoading } = useQuery({
-    queryKey: ['systems-list'],
-    queryFn: () => layoutApi.getSystems().then(r => r.data),
-    staleTime: 60_000,
-  });
-  const system = systems.find((s: SimpleSystem) => s.host_name.toLowerCase() === item.name.toLowerCase());
-
-  const mutation = useMutation({
-    mutationFn: (d: { system_id: number; resource_name: string; description: string }) =>
-      resourcesApi.create(d),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['resources'] });
-      qc.invalidateQueries({ queryKey: ['layout-items'] });
-      toast.success('Resource requested!');
-      onClose();
-    },
-    onError: () => toast.error('Failed to request resource'),
-  });
-
-  return (
-    <Modal open onClose={onClose} title={`Request Resource for ${item.name}`} size="sm">
-      <div className="space-y-4">
-        {systemsLoading && <p className="text-xs text-slate-400 text-center">Loading…</p>}
-        {!systemsLoading && !system && (
-          <p className="text-xs text-amber-600 text-center">
-            No system record found for <strong>{item.name}</strong>. Request cannot be created.
-          </p>
-        )}
-        {system && (
-          <>
-            <div>
-              <label className="label">Resource Name</label>
-              <input
-                type="text"
-                value={resourceName}
-                onChange={e => setResourceName(e.target.value)}
-                className="input"
-                placeholder="e.g. Keyboard, RAM 8GB, Monitor…"
-              />
-            </div>
-            <div>
-              <label className="label">Description</label>
-              <textarea
-                value={description}
-                onChange={e => setDescription(e.target.value)}
-                className="input min-h-[80px] resize-none"
-                placeholder="Describe the resource needed…"
-                rows={3}
-              />
-            </div>
-          </>
-        )}
-        <div className="flex gap-2 pt-1">
-          <button onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-          <button
-            onClick={() => system && mutation.mutate({ system_id: system.id, resource_name: resourceName, description })}
-            disabled={!system || !resourceName.trim() || !description.trim() || mutation.isPending}
-            className="btn-primary flex-1 flex items-center justify-center gap-1.5"
-          >
-            {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <PackageSearch className="w-4 h-4" />}
-            Request Resource
-          </button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-// ─── Add Item Modal ────────────────────────────────────────────────────────────
-interface AddItemModalProps {
-  open: boolean;
-  onClose: () => void;
-  parentType: string;
-  parentId: number | null;
-  existingItems: LayoutItem[];
-}
-
-function AddItemModal({ open, onClose, parentType, parentId, existingItems }: AddItemModalProps) {
-  const [name, setName] = useState('');
-  const [itemType, setItemType] = useState('');
-  const qc = useQueryClient();
-
-  const options = getChildTypes(parentType);
-  const singleOption = options.length === 1 ? options[0] : null;
-
-  // Only one child type possible (e.g. root→building) — pre-select it, no dropdown needed.
-  useEffect(() => {
-    if (open && singleOption) setItemType(singleOption.value);
-  }, [open, singleOption]);
-
-  const mutation = useMutation({
-    mutationFn: (data: { name: string; item_type: string; parent?: number | null; position_x?: number; position_y?: number }) =>
-      layoutApi.createItem(data),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['layout-items'] });
-      toast.success('Item added successfully');
-      setName('');
-      setItemType('');
-      onClose();
-    },
-    onError: () => toast.error('Failed to add item'),
-  });
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !itemType) return;
-    mutation.mutate({
-      name: name.trim(),
-      item_type: itemType,
-      parent: parentId,
-      position_x: suggestedSpawn.x,
-      position_y: suggestedSpawn.y,
-    });
-  };
-
-  const suggestedSpawn = useMemo(() => {
-    const SNAP = 24;
-    const STEP_X = 192;
-    const STEP_Y = 168;
-    const snap = (v: number) => Math.round(v / SNAP) * SNAP;
-
-    if (existingItems.length === 0) {
-      return { x: 0, y: 0 };
-    }
-
-    const positions = existingItems.map((i) => ({ x: snap(i.position_x), y: snap(i.position_y) }));
-    const minX = Math.min(...positions.map((p) => p.x));
-    const maxX = Math.max(...positions.map((p) => p.x));
-    const minY = Math.min(...positions.map((p) => p.y));
-    const maxY = Math.max(...positions.map((p) => p.y));
-
-    const anchor = { x: maxX + STEP_X, y: minY };
-    const occupied = (x: number, y: number) =>
-      positions.some((p) => Math.abs(p.x - x) < STEP_X * 0.7 && Math.abs(p.y - y) < STEP_Y * 0.7);
-
-    if (!occupied(anchor.x, anchor.y)) return anchor;
-
-    // Spiral search around anchor to keep new nodes near existing ones.
-    for (let ring = 1; ring <= 6; ring++) {
-      for (let dx = -ring; dx <= ring; dx++) {
-        for (let dy = -ring; dy <= ring; dy++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
-          const x = snap(anchor.x + dx * STEP_X);
-          const y = snap(anchor.y + dy * STEP_Y);
-          if (!occupied(x, y)) return { x, y };
-        }
-      }
-    }
-
-    return { x: snap(maxX + STEP_X), y: snap(maxY + STEP_Y) };
-  }, [existingItems]);
-
-  return (
-    <Modal open={open} onClose={onClose} title={singleOption ? `Add New ${singleOption.label}` : 'Add New Item'}>
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {!singleOption && (
-          <div>
-            <label className="label">Item Type</label>
-            <select value={itemType} onChange={(e) => setItemType(e.target.value)} className="input" required>
-              <option value="">Select type…</option>
-              {options.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
-          </div>
-        )}
-        <div>
-          <label className="label">Name</label>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="input"
-            placeholder="e.g. Block A, Lab 101"
-            required
-          />
-        </div>
-        <div className="flex gap-2 pt-2">
-          <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-          <button type="submit" className="btn-primary flex-1" disabled={mutation.isPending}>
-            {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Add Item'}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-// ─── Status Update Modal ──────────────────────────────────────────────────────
-interface StatusModalProps {
-  item: LayoutItem | null;
-  onClose: () => void;
-}
-
-function StatusModal({ item, onClose }: StatusModalProps) {
-  const qc = useQueryClient();
-  const [status, setStatus] = useState<string>(item?.status ?? 'active');
-
-  const mutation = useMutation({
-    mutationFn: ({ systemId, status }: { systemId: number; status: string }) =>
-      layoutApi.updateSystemStatus(systemId, status),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['layout-items'] });
-      toast.success('Status updated');
-      onClose();
-    },
-    onError: () => toast.error('Failed to update status'),
-  });
-
-  const { data: sysData, isLoading: sysLoading } = useQuery({
-    queryKey: ['layout-item-system', item?.id],
-    queryFn: async () => {
-      const itemData = await layoutApi.getItem(item!.id).then(r => r.data);
-      const systems = await layoutApi.getSystems().then(r => r.data);
-      return systems.find((s: SimpleSystem) => s.host_name === itemData.name) ?? null;
-    },
-    enabled: !!item,
-  });
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!sysData) return;
-    mutation.mutate({ systemId: sysData.id, status });
-  };
-
-  if (!item) return null;
-
-  return (
-    <Modal open={!!item} onClose={onClose} title={`Update Status: ${item.name}`} size="sm">
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label className="label">Status</label>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="input">
-            <option value="active">Active (turned on)</option>
-            <option value="inactive">Inactive (turned off)</option>
-            <option value="non-functional">Non-Functional</option>
-          </select>
-        </div>
-        <div className="flex gap-2 pt-1">
-          <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-          <button type="submit" className="btn-primary flex-1" disabled={mutation.isPending || sysLoading || !sysData}>
-            {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Update'}
-          </button>
-        </div>
-        {!sysLoading && sysData === null && (
-          <p className="text-xs text-amber-600 text-center">
-            No monitored system found matching this item’s name.
-          </p>
-        )}
-      </form>
-    </Modal>
-  );
-}
-
-// ─── Edit Modal ───────────────────────────────────────────────────────────────
-interface EditItemModalProps {
-  item: LayoutItem | null;
-  onClose: () => void;
-  onConfirm: (newName: string) => void;
-}
-
-function EditItemModal({ item, onClose, onConfirm }: EditItemModalProps) {
-  const [name, setName] = useState(item?.name ?? '');
-
-  useEffect(() => { setName(item?.name ?? ''); }, [item]);
-
-  if (!item) return null;
-
-  return (
-    <Modal open={!!item} onClose={onClose} title="Rename Item" size="sm">
-      <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onConfirm(name.trim()); } }} className="space-y-4">
-        <div>
-          <label className="label">Name</label>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="input"
-            autoFocus
-          />
-        </div>
-        <div className="flex gap-2 pt-1">
-          <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-          <button type="submit" className="btn-primary flex-1">Stage Rename</button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-// ─── Delete Confirm ───────────────────────────────────────────────────────────
-interface DeleteModalProps {
-  item: LayoutItem | null;
-  onClose: () => void;
-  onConfirm: () => void;
-}
-
-function DeleteModal({ item, onClose, onConfirm }: DeleteModalProps) {
-  if (!item) return null;
-
-  return (
-    <Modal open={!!item} onClose={onClose} title="Confirm Delete" size="sm">
-      <div className="space-y-4">
-        <p className="text-sm text-slate-600">
-          Are you sure you want to delete <strong>{item.name}</strong>? This will also remove
-          all child items and related records.
-        </p>
-        <div className="flex gap-2 pt-1">
-          <button onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-          <button onClick={onConfirm} className="btn-danger flex-1">Stage Delete</button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-// ─── Clipboard types ─────────────────────────────────────────────────────────
-interface ClipboardEntry {
-  name: string;
-  item_type: string;
-  position_x: number;
-  position_y: number;
-}
-interface LayoutClipboard {
-  items: ClipboardEntry[];
-  sourceParentType: string;
-}
-// ─── Undo / Redo snapshot ─────────────────────────────────────────────────────
-interface EditSnapshot {
-  renames: Record<number, string>;
+interface Staged {
+  pos: Record<number, { x: number; y: number }>;
+  names: Record<number, string>;
   deletes: number[];
-  positions: Record<string, { x: number; y: number }>;
 }
-// ─── Paste Layout Modal ───────────────────────────────────────────────────────
-interface PasteModalProps {
-  open: boolean;
-  onClose: () => void;
-  clipboard: LayoutClipboard | null;
-  parentId: number | null;
-  parentType: string;
+interface History { staged: Staged; undo: Staged[]; redo: Staged[] }
+type HistoryAction = { type: 'commit'; next: (s: Staged) => Staged } | { type: 'undo' } | { type: 'redo' } | { type: 'reset' };
+const FRESH: History = { staged: { pos: {}, names: {}, deletes: [] }, undo: [], redo: [] };
+
+/** Staged edits with undo/redo. Pure, so StrictMode double-invocation is harmless. */
+function historyReducer(h: History, a: HistoryAction): History {
+  switch (a.type) {
+    case 'commit': return { staged: a.next(h.staged), undo: [...h.undo.slice(-99), h.staged], redo: [] };
+    case 'undo': return h.undo.length ? { staged: h.undo[h.undo.length - 1], undo: h.undo.slice(0, -1), redo: [...h.redo, h.staged] } : h;
+    case 'redo': return h.redo.length ? { staged: h.redo[h.redo.length - 1], redo: h.redo.slice(0, -1), undo: [...h.undo, h.staged] } : h;
+    case 'reset': return FRESH;
+  }
 }
 
-function PasteModal({ open, onClose, clipboard, parentId, parentType }: PasteModalProps) {
-  const [prefix, setPrefix] = useState('');
-  const [isPasting, setIsPasting] = useState(false);
-  const qc = useQueryClient();
+const isDirty = (s: Staged) => Object.keys(s.pos).length > 0 || Object.keys(s.names).length > 0 || s.deletes.length > 0;
 
-  useEffect(() => { if (!open) setPrefix(''); }, [open]);
+type ViewMode = 'plan' | 'grid';
+const VIEW_KEY = 'nexusgrid-layout-view';
+const initialViewMode = (): ViewMode => {
+  const saved = localStorage.getItem(VIEW_KEY);
+  if (saved === 'plan' || saved === 'grid') return saved;
+  return window.innerWidth < 768 ? 'grid' : 'plan';
+};
 
-  if (!clipboard) return null;
+// ─── Grid view (phones, and a quick scan of a big lab) ───────────────────────
 
-  const handlePaste = async () => {
-    setIsPasting(true);
-    try {
-      await Promise.all(
-        clipboard.items.map((entry) =>
-          layoutApi.createItem({
-            name: prefix.trim() ? `${prefix.trim()} ${entry.name}` : entry.name,
-            item_type: entry.item_type,
-            parent: parentId,
-            position_x: entry.position_x,
-            position_y: entry.position_y,
-          }),
-        ),
-      );
-      qc.invalidateQueries({ queryKey: ['layout-items'] });
-      toast.success(`${clipboard.items.length} item${clipboard.items.length !== 1 ? 's' : ''} pasted`);
-      onClose();
-    } catch {
-      toast.error('Failed to paste items');
-    } finally {
-      setIsPasting(false);
-    }
-  };
-
-  const levelLabel = parentType === 'root' ? 'root' : parentType;
-
+function GridView({ items, edit, selected, onToggle, onOpen }: {
+  items: PlanItem[]; edit: boolean; selected: Set<number>;
+  onToggle: (id: number) => void; onOpen: (c: LayoutChild) => void;
+}) {
   return (
-    <Modal open={open} onClose={onClose} title="Paste Layout">
-      <div className="space-y-4">
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          Paste <strong>{clipboard.items.length}</strong> item{clipboard.items.length !== 1 ? 's' : ''} into this <strong>{levelLabel}</strong>.
-        </p>
-
-        <div className="max-h-48 overflow-y-auto space-y-0.5 border border-slate-200 dark:border-slate-700 rounded-lg p-2">
-          {clipboard.items.map((entry, i) => {
-            const Icon = typeIcons[entry.item_type] ?? Package;
-            const displayName = prefix.trim() ? `${prefix.trim()} ${entry.name}` : entry.name;
-            return (
-              <div key={i} className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 px-1 py-0.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                <Icon className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                <span className="truncate flex-1">{displayName}</span>
-                <span className="text-xs text-slate-400 shrink-0">{itemTypeLabel[entry.item_type] ?? entry.item_type}</span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div>
-          <label className="label">Name prefix <span className="text-slate-400 font-normal">(optional)</span></label>
-          <input
-            type="text"
-            value={prefix}
-            onChange={(e) => setPrefix(e.target.value)}
-            className="input"
-            placeholder="e.g. Copy of"
-          />
-        </div>
-
-        <div className="flex gap-2 pt-1">
-          <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-          <button
-            type="button"
-            onClick={handlePaste}
-            disabled={isPasting}
-            className="btn-primary flex-1"
-          >
-            {isPasting
-              ? <><Loader2 className="w-4 h-4 animate-spin" /> Pasting…</>
-              : `Paste ${clipboard.items.length} Item${clipboard.items.length !== 1 ? 's' : ''}`
-            }
-          </button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-// ─── Stats row ────────────────────────────────────────────────────────────────
-function StatsRow({ items }: { items: LayoutItem[] }) {
-  const counts: Record<string, number> = {};
-  items.forEach((i) => { counts[i.item_type] = (counts[i.item_type] ?? 0) + 1; });
-
-  return (
-    <div className="flex flex-wrap gap-2">
-      {Object.entries(counts).map(([type, count]) => {
-        const Icon = typeIcons[type] ?? Package;
+    <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-2">
+      {items.map(({ child, name }) => {
+        const Icon = iconFor(child.item_type);
+        const state = CONTAINER_TYPES.has(child.item_type) ? null : STATE_STYLE[deviceState(child)];
         return (
-          <span key={type}
-            className={cn('flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium',
-              typeColors[type] ?? 'bg-slate-100 text-slate-600')}
-          >
-            <Icon className="w-3 h-3" />
-            {count} {itemTypeLabel[type] ?? type}
-          </span>
+          <li key={child.id}>
+            <button
+              type="button"
+              onClick={() => (edit ? onToggle(child.id) : onOpen(child))}
+              className={cn(
+                'w-full text-left card p-3 border-2 hover:shadow-md transition-shadow',
+                state ? state.ring : '',
+                selected.has(child.id) && 'ring-2 ring-brand-500',
+              )}
+            >
+              <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                <Icon className="w-4 h-4" />{TYPE_LABEL[child.item_type] ?? child.item_type}
+                {state && <span className={cn('ml-auto w-2.5 h-2.5 rounded-full', state.dot)} title={state.label} />}
+              </span>
+              <span className="block mt-1 text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{name}</span>
+              {CONTAINER_TYPES.has(child.item_type) && <span className="text-[11px] text-slate-500">{child.child_count ?? 0} inside</span>}
+              {state && <span className="text-[11px] text-slate-500">{state.label}</span>}
+            </button>
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }
 
-// ─── Main Page ────────────────────────────────────────────────────────────────
+// ─── Page ─────────────────────────────────────────────────────────────────────
+
+/** Each level is its own component instance, so staged edits never leak between levels. */
 export default function LayoutPage() {
   const { id } = useParams<{ id?: string }>();
+  return <LayoutLevel key={id ?? 'root'} parentId={id ? Number(id) : null} />;
+}
+
+function LayoutLevel({ parentId }: { parentId: number | null }) {
   const navigate = useNavigate();
-  const parentId = id ? parseInt(id) : null;
   const qc = useQueryClient();
-  const user = useAuthStore(s => s.user);
-  const isNoRole     = user?.role === 'No Roles';
-  const isRestricted = user?.role === 'Lab Incharge' || user?.role === 'Lab Assistant';
-  const isAdmin      = user?.role === 'Administrator' || !!user?.is_superuser;
+  const { isAdmin } = useAbilities();
+  const myLabs = useAuthStore((s) => s.labs);
 
-  // ─── Persist & restore layout position across page navigations ───────────────────
-  const didRestoreRef = useRef(false);
+  const [edit, setEdit] = useState(false);
+  const [history, dispatch] = useReducer(historyReducer, FRESH);
+  const { staged, undo, redo } = history;
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [viewMode, setViewMode] = useState<ViewMode>(initialViewMode);
+  const [showNetwork, setShowNetwork] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [modal, setModal] = useState<null | 'add' | 'quick' | 'paste' | 'rename' | 'delete'>(null);
+  const [clip, setClip] = useState<Clipboard | null>(readClipboard);
+
+  // Lab staff with one lab go straight into it; nothing above their labs is shown.
   useEffect(() => {
-    if (parentId !== null) {
-      sessionStorage.setItem('lastLayoutId', String(parentId));
+    if (parentId == null && !isAdmin && myLabs.length === 1) navigate(`/app/layout/${myLabs[0].room_id}`, { replace: true });
+  }, [parentId, isAdmin, myLabs, navigate]);
+
+  const { data, isLoading, isError, error, refetch } = useQuery<LayoutView>({
+    queryKey: ['layout-view', parentId],
+    queryFn: () => layoutApi.view(parentId),
+    refetchInterval: edit ? false : 60_000,
+    refetchOnWindowFocus: !edit,
+    retry: (count, err) => (err as { response?: { status?: number } })?.response?.status !== 404 && count < 1,
+  });
+
+  useEffect(() => {
+    if (!edit || !isDirty(staged)) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [edit, staged]);
+
+  const children = useMemo(() => data?.children ?? [], [data]);
+  const placed = useMemo(() => autoPlace(children), [children]);
+  const levelType = data?.node?.item_type ?? 'root';
+  const deleted = useMemo(() => new Set(staged.deletes), [staged.deletes]);
+
+  const items: PlanItem[] = useMemo(() => children
+    .filter((c) => !deleted.has(c.id))
+    .map((c) => ({
+      child: c,
+      x: staged.pos[c.id]?.x ?? placed.get(c.id)!.x,
+      y: staged.pos[c.id]?.y ?? placed.get(c.id)!.y,
+      name: staged.names[c.id] ?? c.name,
+    })), [children, deleted, staged, placed]);
+
+  const visible = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return q ? items.filter((i) => i.name.toLowerCase().includes(q)) : items;
+  }, [items, filter]);
+
+  const counts = useMemo(() => {
+    const c: Partial<Record<DeviceState, number>> = {};
+    for (const it of items) if (!CONTAINER_TYPES.has(it.child.item_type)) {
+      const s = deviceState(it.child);
+      c[s] = (c[s] ?? 0) + 1;
     }
-  }, [parentId]);
-  useEffect(() => {
-    if (!didRestoreRef.current && parentId === null) {
-      didRestoreRef.current = true;
-      const lastId = sessionStorage.getItem('lastLayoutId');
-      if (lastId) {
-        navigate(`/app/layout/${lastId}`, { replace: true });
+    return c;
+  }, [items]);
+  const hasHubs = children.some((c) => c.hub);
+
+  // ── Staging with undo/redo ──────────────────────────────────────────────
+  const commit = useCallback((next: (s: Staged) => Staged) => dispatch({ type: 'commit', next }), []);
+  const doUndo = useCallback(() => dispatch({ type: 'undo' }), []);
+  const doRedo = useCallback(() => dispatch({ type: 'redo' }), []);
+
+  const onMove = useCallback((ids: number[], dx: number, dy: number) => {
+    commit((s) => {
+      const pos = { ...s.pos };
+      for (const itemId of ids) {
+        const base = s.pos[itemId] ?? placed.get(itemId);
+        if (base) pos[itemId] = { x: Math.max(0, snap(base.x + dx)), y: Math.max(0, snap(base.y + dy)) };
       }
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+      return { ...s, pos };
+    });
+  }, [commit, placed]);
+
+  const onSelect = useCallback((itemId: number | null, additive: boolean) => {
+    setSelected((cur) => {
+      if (itemId == null) return new Set();
+      if (!additive) return new Set([itemId]);
+      const next = new Set(cur);
+      if (next.has(itemId)) next.delete(itemId); else next.add(itemId);
+      return next;
+    });
   }, []);
 
-  const [addOpen, setAddOpen] = useState(false);
-  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [copiedLayout, setCopiedLayout] = useState<LayoutClipboard | null>(null);
-  const [editMode, setEditMode] = useState(false);
-  const [editItem, setEditItem] = useState<LayoutItem | null>(null);
-  const [deleteItem, setDeleteItem] = useState<LayoutItem | null>(null);
-  const [pendingRenames, setPendingRenames] = useState<Record<number, string>>({});
-  const [pendingDeletes, setPendingDeletes] = useState<number[]>([]);
-  const [undoStack, setUndoStack] = useState<EditSnapshot[]>([]);
-  const [redoStack, setRedoStack] = useState<EditSnapshot[]>([]);
-  const [isSavingLayout, setIsSavingLayout] = useState(false);
-  const [isSavingFlow, setIsSavingFlow] = useState(false);
-  const [faultItem, setFaultItem] = useState<LayoutItem | null>(null);
-  const [resourceItem, setResourceItem] = useState<LayoutItem | null>(null);
-  const isSaving = isSavingLayout || isSavingFlow;
-  const canUndo = undoStack.length > 0;
-  const canRedo = redoStack.length > 0;
-  const flowRef = useRef<NetworkFlowViewRef>(null);
-
-  const handleLayoutSave = useCallback(async () => {
-    if (isSavingLayout) return;
-    setIsSavingLayout(true);
-    try {
-      await Promise.all([
-        ...Object.entries(pendingRenames).map(([id, name]) =>
-          layoutApi.updateItem(parseInt(id, 10), { name }),
-        ),
-        // The delete flow already asks the user to confirm each item; force
-        // opts into subtree deletion server-side (AUD-DATA-002 guard).
-        ...pendingDeletes.map((id) => layoutApi.deleteItem(id, true)),
-      ]);
-      qc.invalidateQueries({ queryKey: ['layout-items'] });
-      setPendingRenames({});
-      setPendingDeletes([]);
-    } catch {
-      toast.error('Failed to apply layout changes');
-      throw new Error('Layout save failed');
-    } finally {
-      setIsSavingLayout(false);
-    }
-  }, [isSavingLayout, pendingRenames, pendingDeletes, qc]);
-
-  const handleLayoutDiscard = useCallback(() => {
-    setPendingRenames({});
-    setPendingDeletes([]);
-    setUndoStack([]);
-    setRedoStack([]);
-  }, []);
-
-  // Push current edit state onto the undo stack and clear redo
-  const pushUndo = useCallback((renames: Record<number, string>, deletes: number[]) => {
-    const positions = flowRef.current?.getPositions() ?? {};
-    setUndoStack((s) => [...s, { renames, deletes, positions }]);
-    setRedoStack([]);
-  }, []);
-
-  const handleUndo = useCallback(() => {
-    setUndoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const prev = stack[stack.length - 1];
-      const currentPositions = flowRef.current?.getPositions() ?? {};
-      setRedoStack((rs) => [
-        ...rs,
-        { renames: pendingRenames, deletes: pendingDeletes, positions: currentPositions },
-      ]);
-      setPendingRenames(prev.renames);
-      setPendingDeletes(prev.deletes);
-      flowRef.current?.applyPositions(prev.positions);
-      return stack.slice(0, -1);
-    });
-  }, [pendingRenames, pendingDeletes]);
-
-  const handleRedo = useCallback(() => {
-    setRedoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const next = stack[stack.length - 1];
-      const currentPositions = flowRef.current?.getPositions() ?? {};
-      setUndoStack((us) => [
-        ...us,
-        { renames: pendingRenames, deletes: pendingDeletes, positions: currentPositions },
-      ]);
-      setPendingRenames(next.renames);
-      setPendingDeletes(next.deletes);
-      flowRef.current?.applyPositions(next.positions);
-      return stack.slice(0, -1);
-    });
-  }, [pendingRenames, pendingDeletes]);
-
-  // Keyboard shortcuts: Ctrl+Z = undo, Ctrl+Y / Ctrl+Shift+Z = redo
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (!editMode) return;
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
-      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        handleUndo();
-      }
-      if (e.ctrlKey && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
-        e.preventDefault();
-        handleRedo();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [editMode, handleUndo, handleRedo]);
-
-  // Called by NetworkFlowView just before committing a drag
-  const handleBeforePositionChange = useCallback((currentPositions: Record<string, { x: number; y: number }>) => {
-    setUndoStack((s) => [...s, { renames: pendingRenames, deletes: pendingDeletes, positions: currentPositions }]);
-    setRedoStack([]);
-  }, [pendingRenames, pendingDeletes]);
-
-  // Reset all edit state whenever the user navigates to a different level
-  useEffect(() => {
-    setEditMode(false);
-    setPendingRenames({});
-    setPendingDeletes([]);
-    setUndoStack([]);
-    setRedoStack([]);
-  }, [parentId]);
-
-  const { data: rawItems = [], isLoading, isError, refetch } = useQuery({
-    queryKey: ['layout-items', parentId],
-    queryFn: () => layoutApi.getItems({ parent_id: parentId }).then((r) => r.data),
-    staleTime: 15_000,
-    refetchInterval: 15_000,
-  });
-
-  const { data: systems = [] } = useQuery({
-    queryKey: ['systems-list'],
-    queryFn: () => layoutApi.getSystems().then((r) => r.data as SimpleSystem[]),
-    staleTime: 15_000,
-    refetchInterval: 15_000,
-  });
-
-  // Fetch this user's lab assignments — used to gate content for restricted roles
-  const { data: myAssignments = [] } = useQuery({
-    queryKey: ['my-assignments'],
-    queryFn: () => privilegesApi.getAssignments().then(r => r.data as { id: number }[]),
-    enabled: isRestricted,
-    staleTime: 5 * 60 * 1000,
-  });
-
-  // No Roles → always empty; Restricted with no assignments → also empty
-  const hasNoAccess = isNoRole || (isRestricted && myAssignments.length === 0);
-  const items = hasNoAccess ? [] : rawItems;
-
-  const { data: breadcrumb = [], isError: breadcrumbError } = useQuery({
-    queryKey: ['layout-breadcrumb', parentId],
-    queryFn: () =>
-      parentId
-        ? layoutApi.getBreadcrumb(parentId).then((r) => r.data)
-        : Promise.resolve<BreadcrumbItem[]>([]),
-    enabled: !!parentId,
-    retry: false,
-  });
-
-  // If the breadcrumb fetch failed (e.g. stale/deleted layout ID), reset to root
-  useEffect(() => {
-    if (breadcrumbError && parentId !== null) {
-      sessionStorage.removeItem('lastLayoutId');
-      navigate('/app/layout', { replace: true });
-    }
-  }, [breadcrumbError, parentId, navigate]);
-
-  const currentItem = breadcrumb[breadcrumb.length - 1];
-  const parentType = currentItem?.item_type ?? 'root';
-  const canAddChildren = getChildTypes(parentType).length > 0;
-  const canPaste = copiedLayout !== null && copiedLayout.sourceParentType === parentType;
-
-  const systemsByLayoutItemId = useMemo(() => {
-    const map = new Map<number, SimpleSystem>();
-    systems.forEach((s) => {
-      if (typeof s.layout_item_id === 'number') {
-        map.set(s.layout_item_id, s);
-      }
-    });
-    return map;
-  }, [systems]);
-
-  const roomLabSystems = useMemo(() => {
-    if (parentType !== 'room') return [] as SimpleSystem[];
-    return items
-      .map((item: LayoutItem) => systemsByLayoutItemId.get(item.id))
-      .filter((s: SimpleSystem | undefined): s is SimpleSystem => !!s);
-  }, [items, parentType, systemsByLayoutItemId]);
-
-  const roomLabName = useMemo(() => {
-    if (!currentItem || parentType !== 'room') return null;
-    const fromSystem = roomLabSystems.find((s: SimpleSystem) => !!s.lab_name)?.lab_name;
-    return fromSystem || currentItem.name;
-  }, [currentItem, parentType, roomLabSystems]);
-
-  const roomLocationLine = useMemo(() => {
-    if (parentType !== 'room' || breadcrumb.length === 0) return roomLabName ?? 'Lab';
-    return breadcrumb.map((b: BreadcrumbItem) => b.name).join(' • ');
-  }, [breadcrumb, parentType, roomLabName]);
-
-  const handleDownloadRoomQrs = useCallback(async () => {
-    if (roomLabSystems.length === 0) {
-      toast.error('No systems found in this lab.');
-      return;
-    }
-    try {
-      const entries = await Promise.all(roomLabSystems.map(async (system: SimpleSystem) => {
-        const qrDataUrl = await QRCode.toDataURL(system.unique_code, {
-          width: 220,
-          margin: 2,
-          errorCorrectionLevel: 'M',
-        });
-        return {
-          roomName: roomLabName ?? 'Lab',
-          hostName: system.host_name,
-          uniqueCode: system.unique_code,
-          qrDataUrl,
-        };
-      }));
-
-      await downloadQrPrintSheet({
-        locationLine: roomLocationLine,
-        fileNameBase: roomLabName ?? 'lab',
-        entries,
-      });
-      toast.success(`Downloaded ${roomLabSystems.length} system QR codes`);
-    } catch {
-      toast.error('Failed to generate lab QR sheet.');
-    }
-  }, [roomLabName, roomLabSystems, roomLocationLine]);
-
-  const handleCopy = useCallback(() => {
-    if (items.length === 0) return;
-    setCopiedLayout({
-      items: items.map((item: LayoutItem) => ({
-        name: item.name,
-        item_type: item.item_type,
-        position_x: item.position_x,
-        position_y: item.position_y,
-      })),
-      sourceParentType: parentType,
-    });
-    toast.success(`${items.length} item${items.length !== 1 ? 's' : ''} copied to clipboard`);
-  }, [items, parentType]);
-
-  const handleEnter = useCallback((item: LayoutItem) => {
-    navigate(`/app/layout/${item.id}`);
+  const onOpen = useCallback((c: LayoutChild) => {
+    navigate(CONTAINER_TYPES.has(c.item_type) ? `/app/layout/${c.id}` : `/app/system/${c.id}`);
   }, [navigate]);
 
-  const handleBack = useCallback(() => {
-    if (breadcrumb.length > 1) {
-      navigate(`/app/layout/${breadcrumb[breadcrumb.length - 2].id}`);
-    } else {
-      navigate('/app/layout');
-    }
-  }, [breadcrumb, navigate]);
-
-  if (isError) return <ErrorState message="Failed to load layout items." onRetry={refetch} />;
-
-  const sharedProps = {
-    items,
-    parentType,
-    editMode,
-    onEditModeChange: setEditMode,
-    onEnter: handleEnter,
-    onEdit: setEditItem,
-    onDelete: setDeleteItem,
-    pendingRenames,
-    pendingDeletes,
-    onSaveAll: handleLayoutSave,
-    onDiscardAll: handleLayoutDiscard,
+  const stageDelete = () => {
+    const ids = [...selected];
+    commit((s) => ({ ...s, deletes: [...new Set([...s.deletes, ...ids])] }));
+    setSelected(new Set());
   };
 
-  return (
-    <div className="space-y-5 animate-fade-in">
+  useEffect(() => {
+    if (!edit) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable || modal) return;
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); doUndo(); }
+      else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); doRedo(); }
+      else if ((k === 'delete' || k === 'backspace') && selected.size) { e.preventDefault(); setModal('delete'); }
+      else if (k === 'escape') setSelected(new Set());
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [edit, selected, modal, doUndo, doRedo]);
 
-      {/* ── Breadcrumb + Actions ── */}
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div className="flex items-center gap-1 flex-wrap">
-          <button
-            onClick={() => {
-              sessionStorage.removeItem('lastLayoutId');
-              navigate('/app/layout');
-            }}
-            className="flex items-center gap-1 text-sm text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 transition-colors"
-          >
-            <Home className="w-3.5 h-3.5" />
-            <span>Root</span>
-          </button>
-          {breadcrumb.map((crumb: BreadcrumbItem, i: number) => (
-            <span key={crumb.id} className="flex items-center gap-1">
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600" />
-              {i < breadcrumb.length - 1 ? (
-                <button
-                  onClick={() => navigate(`/app/layout/${crumb.id}`)}
-                  className="text-sm text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 transition-colors"
-                >
-                  {crumb.name}
-                </button>
-              ) : (
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">{crumb.name}</span>
-              )}
-            </span>
+  // ── Server actions ──────────────────────────────────────────────────────
+  const reload = () => qc.invalidateQueries({ queryKey: ['layout-view'] });
+
+  const save = async () => {
+    const updates = items
+      .filter((it) => it.x !== it.child.x || it.y !== it.child.y || staged.names[it.child.id])
+      .map((it) => ({
+        id: it.child.id, position_x: it.x, position_y: it.y,
+        ...(staged.names[it.child.id] ? { name: staged.names[it.child.id] } : {}),
+      }));
+    if (!updates.length && !staged.deletes.length) { setEdit(false); return; }
+    setSaving(true);
+    try {
+      await layoutApi.bulkSave(updates, staged.deletes);
+      toast.success('Layout saved');
+      dispatch({ type: 'reset' }); setEdit(false); setSelected(new Set());
+      await reload();
+      qc.invalidateQueries({ queryKey: ['systems-list'] });
+    } catch (e) {
+      toast.error(apiError(e, 'Could not save the layout. Nothing was changed.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const discard = () => { dispatch({ type: 'reset' }); setSelected(new Set()); setEdit(false); };
+
+  const nextFreeSpot = () => {
+    const sample = children[0]?.item_type ?? (data?.can.child_types[0] || 'computer');
+    const { stepX } = tileSize(sample);
+    const maxX = items.reduce((m, i) => Math.max(m, i.x), -stepX);
+    return { x: snap(maxX + stepX), y: 0 };
+  };
+
+  const addOne = async (name: string, itemType: string) => {
+    const spot = nextFreeSpot();
+    try {
+      await layoutApi.createItem({ name, item_type: itemType, parent: parentId, position_x: spot.x, position_y: spot.y });
+      toast.success(`${TYPE_LABEL[itemType] ?? 'Item'} added`);
+      reload();
+    } catch (e) {
+      toast.error(apiError(e, 'Could not add the item'));
+      throw e;
+    }
+  };
+
+  const createTree = async (nodes: LayoutTreeNode[], offsetX = 0) => {
+    try {
+      const res = await layoutApi.bulkCreate(parentId, nodes.map((n) => ({ ...n, position_x: (n.position_x ?? 0) + offsetX })));
+      toast.success(`Created ${res.created} item(s)`);
+      reload();
+      qc.invalidateQueries({ queryKey: ['systems-list'] });
+    } catch (e) {
+      toast.error(apiError(e, 'Nothing was created'));
+      throw e;
+    }
+  };
+
+  const copy = () => {
+    const source = selected.size ? items.filter((i) => selected.has(i.child.id)) : items;
+    if (!source.length) return;
+    const minX = Math.min(...source.map((i) => i.x));
+    const minY = Math.min(...source.map((i) => i.y));
+    const next: Clipboard = {
+      levelType,
+      items: source.map((i) => ({ name: i.name, item_type: i.child.item_type, x: i.x - minX, y: i.y - minY })),
+    };
+    writeClipboard(next);
+    setClip(next);
+    toast.success(`Copied ${source.length} item(s)`);
+  };
+
+  const downloadQrSheet = async () => {
+    const devices = items.filter((i) => i.child.code);
+    if (!devices.length) { toast.error('No machines here yet.'); return; }
+    try {
+      // QR + PDF libraries load only when someone prints.
+      const [{ default: QRCode }, { downloadQrPrintSheet }] = await Promise.all([import('qrcode'), import('@/lib/qrPrint')]);
+      const roomName = data?.lab?.name ?? data?.node?.name ?? 'Lab';
+      const entries = await Promise.all(devices.map(async (d) => ({
+        roomName, hostName: d.name, uniqueCode: d.child.code!,
+        qrDataUrl: await QRCode.toDataURL(d.child.code!, { width: 220, margin: 2, errorCorrectionLevel: 'M' }),
+      })));
+      const location = [data?.lab?.location, roomName].filter(Boolean).join(' • ');
+      await downloadQrPrintSheet({ locationLine: location, fileNameBase: roomName, entries });
+      toast.success(`QR sheet for ${devices.length} machines downloaded`);
+    } catch {
+      toast.error('Could not create the QR sheet');
+    }
+  };
+
+  // ── Render ──────────────────────────────────────────────────────────────
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  if (isError && status === 404) {
+    return (
+      <EmptyState
+        icon={<Home className="w-7 h-7" />}
+        title="Not found"
+        description="This part of the layout does not exist or is outside your labs."
+        action={<Link to="/app/layout" className="btn-primary">Go to {isAdmin ? 'the layout' : 'my labs'}</Link>}
+      />
+    );
+  }
+  if (isError) return <ErrorState message="Could not load the layout." onRetry={refetch} />;
+
+  const can = data?.can ?? { edit: false, child_types: [], assign: false };
+  const isRoom = levelType === 'room';
+  const canPaste = edit && !!clip && clip.levelType === levelType && clip.items.every((i) => can.child_types.includes(i.item_type));
+  const dirty = isDirty(staged);
+  const rootLabel = isAdmin ? 'Estate' : 'My labs';
+
+  return (
+    <div className="space-y-4 animate-fade-in">
+      {/* Breadcrumb: lab staff start at their own lab */}
+      <nav className="flex items-center gap-1 flex-wrap text-sm" aria-label="Breadcrumb">
+        {(isAdmin || myLabs.length > 1 || parentId == null) ? (
+          <Link to="/app/layout" className={cn('flex items-center gap-1 text-slate-500 hover:text-brand-600', edit && 'pointer-events-none opacity-50')}>
+            <Home className="w-3.5 h-3.5" /> {rootLabel}
+          </Link>
+        ) : null}
+        {(data?.crumbs ?? []).map((c, i, arr) => (
+          <span key={c.id} className="flex items-center gap-1">
+            {(i > 0 || isAdmin || myLabs.length > 1) && <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
+            {i < arr.length - 1
+              ? <Link to={`/app/layout/${c.id}`} className={cn('text-slate-500 hover:text-brand-600', edit && 'pointer-events-none opacity-50')}>{c.name}</Link>
+              : <span className="font-semibold text-slate-900 dark:text-slate-100">{c.name}</span>}
+          </span>
+        ))}
+      </nav>
+
+      {isRoom && data?.lab && (
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{data.lab.name}{data.lab.code && <span className="ml-2 text-xs font-normal text-slate-500">{data.lab.code}</span>}</h1>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-xs text-slate-500">
+              {(Object.keys(STATE_STYLE) as DeviceState[]).filter((s) => counts[s]).map((s) => (
+                <span key={s} className="flex items-center gap-1"><span className={cn('w-2 h-2 rounded-full', STATE_STYLE[s].dot)} />{counts[s]} {STATE_STYLE[s].label.toLowerCase()}</span>
+              ))}
+            </div>
+          </div>
+          {can.assign && data.lab.assignments && <LabStaff labId={data.lab.id} labName={data.lab.name} assignments={data.lab.assignments} />}
+        </div>
+      )}
+
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden" role="group" aria-label="View">
+          {([['plan', LayoutGrid, 'Plan'], ['grid', Grid3x3, 'List']] as const).map(([mode, Icon, label]) => (
+            <button key={mode} type="button" onClick={() => { setViewMode(mode); localStorage.setItem(VIEW_KEY, mode); }}
+              className={cn('px-3 py-1.5 text-sm flex items-center gap-1.5', viewMode === mode ? 'bg-brand-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300')}
+              aria-pressed={viewMode === mode}>
+              <Icon className="w-4 h-4" />{label}
+            </button>
           ))}
         </div>
+        {isRoom && hasHubs && viewMode === 'plan' && (
+          <button type="button" className={cn('btn-secondary !py-1.5', showNetwork && 'ring-2 ring-cyan-400')} onClick={() => setShowNetwork((v) => !v)} aria-pressed={showNetwork}>
+            <Network className="w-4 h-4" /> Network
+          </button>
+        )}
+        {items.length > 12 && (
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input className="input !py-1.5 pl-8 !w-44" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find by name" aria-label="Find by name" />
+          </div>
+        )}
 
-        <div className="flex items-center gap-2">
-          {parentId && (
-            <button onClick={handleBack} disabled={editMode} className="btn-secondary disabled:opacity-40 disabled:cursor-not-allowed">
-              <ChevronLeft className="w-4 h-4" /> Back
-            </button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {!edit && isRoom && children.some((c) => c.code) && (
+            <button type="button" className="btn-secondary !py-1.5" onClick={downloadQrSheet}><Download className="w-4 h-4" /> QR sheet</button>
           )}
-
-          {!isNoRole && !editMode && parentType === 'room' && roomLabSystems.length > 0 && (
-            <button
-              onClick={handleDownloadRoomQrs}
-              className="btn-secondary"
-              title="Download QR codes for all systems in this lab"
-            >
-              <Download className="w-4 h-4" /> Download Lab QRs
-            </button>
+          {!edit && can.edit && (
+            <>
+              {can.child_types.length > 0 && <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('quick')}><Zap className="w-4 h-4" /> Quick build</button>}
+              <button type="button" className="btn-primary !py-1.5" onClick={() => setEdit(true)}><Pencil className="w-4 h-4" /> Edit</button>
+            </>
           )}
-
-          {/* ── View mode: Edit + Quick Build buttons ── */}
-          {!isNoRole && !isRestricted && !editMode && items.length > 0 && canAddChildren && (
-            <button onClick={() => setEditMode(true)} className="btn-secondary">
-              Edit Layout
-            </button>
-          )}
-          {!isNoRole && !isRestricted && !editMode && canAddChildren && (
-            <button onClick={() => setQuickCreateOpen(true)} className="btn-secondary flex items-center gap-1.5">
-              <Zap className="w-4 h-4" /> Quick Build
-            </button>
-          )}
-          {/* ── Paste — always visible when clipboard is compatible, regardless of edit mode ── */}
-          {!isNoRole && !isRestricted && canPaste && (
-            <button
-              onClick={() => setPasteOpen(true)}
-              title="Paste copied layout here"
-              className="btn-secondary flex items-center gap-1.5 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-700 hover:bg-violet-50 dark:hover:bg-violet-900/20"
-            >
-              <ClipboardPaste className="w-4 h-4" /> Paste Layout
-            </button>
-          )}
-
-          {/* ── Edit mode: Discard | Undo | Redo | Copy | + Add | Save ── */}
-          {!isNoRole && !isRestricted && editMode && (
-            <div className="flex items-stretch rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 shadow-sm">
-              <button
-                onClick={() => flowRef.current?.discard()}
-                disabled={isSaving}
-                className="px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors border-r border-slate-200 dark:border-slate-700"
-              >
-                Discard
+          {edit && (
+            <>
+              <button type="button" className="btn-ghost !px-2" onClick={doUndo} disabled={!undo.length} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="w-4 h-4" /></button>
+              <button type="button" className="btn-ghost !px-2" onClick={doRedo} disabled={!redo.length} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 className="w-4 h-4" /></button>
+              {can.child_types.length > 0 && <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('add')}><Plus className="w-4 h-4" /> Add</button>}
+              <button type="button" className="btn-secondary !py-1.5" onClick={copy} disabled={!items.length} title={selected.size ? 'Copy selected' : 'Copy everything here'}><Copy className="w-4 h-4" /> Copy</button>
+              {canPaste && <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('paste')}><ClipboardPaste className="w-4 h-4" /> Paste {clip!.items.length}</button>}
+              <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('rename')} disabled={selected.size !== 1}><Pencil className="w-4 h-4" /> Rename</button>
+              <button type="button" className="btn-secondary !py-1.5 text-red-600" onClick={() => setModal('delete')} disabled={!selected.size}><Trash2 className="w-4 h-4" /> Delete</button>
+              <button type="button" className="btn-ghost !py-1.5" onClick={discard} disabled={saving}><X className="w-4 h-4" /> Cancel</button>
+              <button type="button" className="btn-primary !py-1.5" onClick={save} disabled={saving || !dirty}>
+                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Save
               </button>
-              <button
-                onClick={handleUndo}
-                disabled={isSaving || !canUndo}
-                title="Undo (Ctrl+Z)"
-                className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors border-r border-slate-200 dark:border-slate-700"
-              >
-                <Undo2 className="w-4 h-4" />
-              </button>
-              <button
-                onClick={handleRedo}
-                disabled={isSaving || !canRedo}
-                title="Redo (Ctrl+Y)"
-                className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors border-r border-slate-200 dark:border-slate-700"
-              >
-                <Redo2 className="w-4 h-4" />
-              </button>
-              {items.length > 0 && (
-                <button
-                  onClick={handleCopy}
-                  disabled={isSaving}
-                  title="Copy all items in this layer"
-                  className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors border-r border-slate-200 dark:border-slate-700"
-                >
-                  <Copy className="w-4 h-4" /> Copy
-                </button>
-              )}
-              {canAddChildren && (
-                <button
-                  onClick={() => setAddOpen(true)}
-                  disabled={isSaving}
-                  className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors border-r border-slate-200 dark:border-slate-700"
-                >
-                  <Plus className="w-4 h-4" /> Add
-                </button>
-              )}
-              <button
-                onClick={() => flowRef.current?.save()}
-                disabled={isSaving}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
-              >
-                {isSaving
-                  ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</>
-                  : 'Save Changes'
-                }
-              </button>
-            </div>
+            </>
           )}
         </div>
       </div>
+      {edit && (
+        <p className="text-xs text-slate-500">
+          Drag to move (Shift-click to select several). Changes are kept here until you press Save{!isAdmin && '; administrators are notified'}.
+        </p>
+      )}
 
-      {/* ── Context bar ── */}
-      <div className="flex flex-wrap items-center gap-3">
-        {currentItem && (
-          <span className={cn('px-3 py-1 rounded-full text-xs font-medium',
-            typeColors[currentItem.item_type] ?? 'bg-slate-100 text-slate-600')}>
-            {itemTypeLabel[currentItem.item_type]}
-          </span>
-        )}
-        {!isLoading && items.length > 0 && <StatsRow items={items} />}
-        {/* Inline lab assignment controls — admin only, room level */}
-        {isAdmin && !editMode && parentType === 'room' && roomLabName && (
-          <div className="ml-auto">
-            <LabAssignmentSection labName={roomLabName} />
-          </div>
-        )}
-      </div>
-
-      {/* ── Content ── */}
+      {/* Content */}
       {isLoading ? (
-        <div className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center" style={{ height: 'calc(100vh - 210px)', minHeight: 520 }}>
-          <div className="flex flex-col items-center gap-3">
-            <Loader2 className="w-8 h-8 animate-spin text-brand-500" />
-            <p className="text-sm text-slate-500 dark:text-slate-400">Loading layout…</p>
-          </div>
-        </div>
+        <div className="flex items-center justify-center h-64 card"><Loader2 className="w-6 h-6 animate-spin text-brand-500" /></div>
       ) : items.length === 0 ? (
         <EmptyState
-
-          icon={<Package className="w-7 h-7" />}
-          title={hasNoAccess ? 'No access' : 'No items here'}
-          description={
-            hasNoAccess
-              ? isNoRole
-                ? 'Your account has no role. Contact an administrator to get access.'
-                : 'You have no labs assigned. Contact an administrator.'
-              : !isRestricted && canAddChildren
-              ? "Click 'Add Item' to start building your layout."
-              : 'This item has no configurable children.'
-          }
-          action={
-            !hasNoAccess && !isRestricted && canAddChildren ? (
-              <button onClick={() => setAddOpen(true)} className="btn-primary">
-                <Plus className="w-4 h-4" /> Add Item
-              </button>
-            ) : undefined
-          }
+          icon={<LayoutGrid className="w-7 h-7" />}
+          title={parentId == null && !isAdmin ? 'No labs assigned' : 'Nothing here yet'}
+          description={parentId == null && !isAdmin
+            ? 'Ask an administrator to assign your labs.'
+            : can.child_types.length ? 'Add items, or use Quick build to create many at once.' : undefined}
+          action={can.child_types.length ? <button className="btn-primary" onClick={() => setModal('quick')}><Zap className="w-4 h-4" /> Quick build</button> : undefined}
         />
+      ) : viewMode === 'plan' ? (
+        <PlanCanvas items={visible} edit={edit} selected={selected} showNetwork={showNetwork} onSelect={onSelect} onMove={onMove} onOpen={onOpen} />
       ) : (
-        <NetworkFlowView
-          ref={flowRef}
-          onIsSavingChange={setIsSavingFlow}
-          onBeforePositionChange={handleBeforePositionChange}
-          onMonitorClick={(item) => navigate(`/app/system/${item.id}`)}
-          onFaultCreate={isRestricted ? (item) => setFaultItem(item) : undefined}
-          onResourceCreate={isRestricted ? (item) => setResourceItem(item) : undefined}
-          {...sharedProps}
-        />
+        <GridView items={[...visible].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))} edit={edit} selected={selected}
+          onToggle={(itemId) => onSelect(itemId, true)} onOpen={onOpen} />
       )}
 
-      {/* ── Modals ── */}
-      <QuickCreateModal
-        open={quickCreateOpen}
-        onClose={() => setQuickCreateOpen(false)}
-        parentType={parentType}
-        parentId={parentId}
-        onSuccess={() => qc.invalidateQueries({ queryKey: ['layout-items'] })}
-      />
-      <AddItemModal
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        parentType={parentType}
-        parentId={parentId}
-        existingItems={items}
-      />
-      <EditItemModal
-        item={editItem}
-        onClose={() => setEditItem(null)}
-        onConfirm={(newName) => {
-          pushUndo(pendingRenames, pendingDeletes);
-          setPendingRenames((prev) => ({ ...prev, [editItem!.id]: newName }));
-          setEditItem(null);
-        }}
-      />
-      <DeleteModal
-        item={deleteItem}
-        onClose={() => setDeleteItem(null)}
-        onConfirm={() => {
-          pushUndo(pendingRenames, pendingDeletes);
-          setPendingDeletes((prev) => [...prev, deleteItem!.id]);
-          setDeleteItem(null);
-        }}
-      />
-      <PasteModal
-        open={pasteOpen}
-        onClose={() => setPasteOpen(false)}
-        clipboard={copiedLayout}
-        parentId={parentId}
-        parentType={parentType}
-      />
-      {faultItem && (
-        <QuickFaultModal
-          item={faultItem}
-          onClose={() => setFaultItem(null)}
-        />
+      {/* Dialogs */}
+      <AddItemModal open={modal === 'add'} onClose={() => setModal(null)} types={can.child_types} onAdd={addOne} />
+      {modal === 'quick' && (
+        <QuickBuildModal open onClose={() => setModal(null)} levelType={levelType} canNest={isAdmin}
+          onBuild={(nodes) => createTree(nodes, items.length ? nextFreeSpot().x : 0)} />
       )}
-      {resourceItem && (
-        <QuickResourceModal
-          item={resourceItem}
-          onClose={() => setResourceItem(null)}
-        />
+      <PasteModal open={modal === 'paste'} clip={clip} onClose={() => setModal(null)} onPaste={(nodes) => createTree(nodes, nextFreeSpot().x)} />
+      <RenameModal
+        key={[...selected].join(',')}
+        current={modal === 'rename' && selected.size === 1 ? (() => { const it = items.find((i) => selected.has(i.child.id)); return it ? { id: it.child.id, name: it.name } : null; })() : null}
+        onClose={() => setModal(null)}
+        onRename={(itemId, name) => commit((s) => ({ ...s, names: { ...s.names, [itemId]: name } }))}
+      />
+      {modal === 'delete' && (
+        <DeleteConfirm count={selected.size} names={items.filter((i) => selected.has(i.child.id)).map((i) => i.name)}
+          onClose={() => setModal(null)} onConfirm={stageDelete} />
       )}
     </div>
   );

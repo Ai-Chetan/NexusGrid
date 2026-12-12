@@ -10,10 +10,8 @@
     "lint": "eslint . --ext ts,tsx,js --report-unused-disable-directives"
   },
   "dependencies": {
-    "@dagrejs/dagre": "^2.0.4",
     "@hookform/resolvers": "^5.9.2",
     "@tanstack/react-query": "^5.28.0",
-    "@xyflow/react": "^12.10.1",
     "axios": "^1.22.0",
     "clsx": "^2.1.0",
     "date-fns": "^3.3.1",
