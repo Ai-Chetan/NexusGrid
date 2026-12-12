@@ -587,7 +587,7 @@ class LayoutItemsView(ScopedAPIView):
     def get(self, request):
         scope = self.scope
         parent_id = _int_or_none(request.GET.get('parent_id'))
-        qs = scope.layout_items(LayoutItem.objects.select_related('system', 'lab', 'parent'))
+        qs = scope.layout_items(LayoutItem.objects.select_related('system', 'system__lab', 'lab', 'parent'))
         if parent_id is not None:
             items = qs.filter(parent_id=parent_id)
         elif scope.is_admin:
@@ -615,7 +615,7 @@ class LayoutItemsView(ScopedAPIView):
             return Response({'detail': str(e)}, status=400)
         item = create_tree(parent, [node], request.user)[0]
         _notify_admins_layout_change(request.user, f"added {item.item_type} '{item.name}'", parent.id if parent else None)
-        item = LayoutItem.objects.select_related('system', 'lab', 'parent').get(pk=item.pk)
+        item = LayoutItem.objects.select_related('system', 'system__lab', 'lab', 'parent').get(pk=item.pk)
         return Response(_serialize_items(scope, item, many=False), status=201)
 
 
@@ -717,7 +717,7 @@ class LayoutItemDetailView(ScopedAPIView):
     role_policy = {'GET': WORKING_ROLES, 'PATCH': ADMIN_ASSISTANT, 'DELETE': ADMIN_ASSISTANT}
 
     def _get(self, pk):
-        return Scope.get_or_404(self.scope.layout_items(LayoutItem.objects.select_related('system', 'lab', 'parent')), pk=pk)
+        return Scope.get_or_404(self.scope.layout_items(LayoutItem.objects.select_related('system', 'system__lab', 'lab', 'parent')), pk=pk)
 
     def get(self, request, pk):
         return Response(_serialize_items(self.scope, self._get(pk), many=False))

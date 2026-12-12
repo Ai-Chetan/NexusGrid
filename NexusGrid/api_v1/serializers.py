@@ -76,6 +76,9 @@ class LayoutItemSerializer(serializers.ModelSerializer):
     parent_name = serializers.SerializerMethodField()
     monitoring_status = serializers.SerializerMethodField()
     alert_status = serializers.SerializerMethodField()
+    system_id = serializers.SerializerMethodField()
+    unique_code = serializers.SerializerMethodField()
+    lab_name = serializers.SerializerMethodField()
 
     class Meta:
         model = LayoutItem
@@ -83,7 +86,26 @@ class LayoutItemSerializer(serializers.ModelSerializer):
             'id', 'name', 'item_type', 'parent', 'parent_name',
             'position_x', 'position_y', 'width', 'height',
             'created_at', 'updated_at', 'status', 'quick_info', 'monitoring_status', 'alert_status',
+            'system_id', 'unique_code', 'lab_name',
         ]
+
+    def _system(self, obj):
+        return getattr(obj, 'system', None) if obj.item_type in SYSTEM_TYPES else None
+
+    def get_system_id(self, obj):
+        system = self._system(obj)
+        return system.id if system else None
+
+    def get_unique_code(self, obj):
+        system = self._system(obj)
+        return f'NGSYS-{system.id}' if system else None
+
+    def get_lab_name(self, obj):
+        if obj.item_type == 'room':
+            lab = getattr(obj, 'lab', None)
+            return lab.lab_name if lab else None
+        system = self._system(obj)
+        return system.lab.lab_name if system and system.lab_id else None
 
     def get_status(self, obj):
         if obj.item_type in SYSTEM_TYPES:
@@ -318,6 +340,7 @@ class LabUpdateSerializer(serializers.ModelSerializer):
 
 class FaultReportSerializer(serializers.ModelSerializer):
     system_host_name = serializers.CharField(source='system_name.host_name', read_only=True)
+    system_item_id = serializers.IntegerField(source='system_name.layout_item_id', read_only=True, allow_null=True)
     lab_name = serializers.CharField(source='system_name.lab.lab_name', read_only=True, allow_null=True)
     reported_by_username = serializers.CharField(source='reported_by.username', read_only=True)
     # Nest resolution data to keep frontend response shape identical
@@ -326,7 +349,7 @@ class FaultReportSerializer(serializers.ModelSerializer):
     class Meta:
         model = FaultReport
         fields = [
-            'fault_id', 'system_name', 'system_host_name', 'lab_name',
+            'fault_id', 'system_name', 'system_host_name', 'system_item_id', 'lab_name',
             'reported_by', 'reported_by_username', 'fault_type',
             'risk_factor', 'description', 'status', 'reported_at', 'resolved',
         ]
@@ -368,6 +391,7 @@ class FaultStatusUpdateSerializer(serializers.Serializer):
 
 class ResourceRequestSerializer(serializers.ModelSerializer):
     system_host_name = serializers.CharField(source='system_name.host_name', read_only=True)
+    system_item_id = serializers.IntegerField(source='system_name.layout_item_id', read_only=True, allow_null=True)
     lab_name = serializers.CharField(source='system_name.lab.lab_name', read_only=True, allow_null=True)
     requested_by_username = serializers.CharField(source='requested_by.username', read_only=True)
     # Nest provision data to keep frontend response shape identical
@@ -378,7 +402,7 @@ class ResourceRequestSerializer(serializers.ModelSerializer):
     class Meta:
         model = ResourceRequest
         fields = [
-            'resource_id', 'system_name', 'system_host_name', 'lab_name',
+            'resource_id', 'system_name', 'system_host_name', 'system_item_id', 'lab_name',
             'requested_by', 'requested_by_username',
             'resource_name', 'description', 'quantity', 'cost', 'line_total',
             'status', 'requested_at', 'provided',
