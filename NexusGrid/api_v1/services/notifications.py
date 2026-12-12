@@ -114,6 +114,6 @@ def create_system_alert_if_needed(*, hostname: str, memory_usage_percent: float 
         message=message,
         related_to='system_alert',
         related_id=None,
-        target_url='/app/monitoring',
+        target_url='/app/machines',
         created_by_id=None,
     )

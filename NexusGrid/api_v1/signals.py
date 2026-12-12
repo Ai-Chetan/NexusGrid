@@ -15,7 +15,7 @@ from resources.models import ResourceRequest
 from system_layout.models import Lab, System
 
 # Match the keys defined in api_v1/services/metrics.py
-_METRICS_KEYS = ['dashboard_metrics_v1', 'report_metrics_v1']
+_METRICS_KEYS = ['report_metrics_v1']
 
 
 def _bust_metrics(**_kwargs):

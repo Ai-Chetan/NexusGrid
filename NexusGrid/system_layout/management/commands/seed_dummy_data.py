@@ -125,11 +125,8 @@ class Command(BaseCommand):
         PrivilegesConfig.objects.all().delete()
         # Remove all users except the three Chetan accounts.
         # First clear any FK references from rbac_userrole (legacy table).
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'rbac_userrole')"
-            )
-            if cursor.fetchone()[0]:
+        if 'rbac_userrole' in connection.introspection.table_names():
+            with connection.cursor() as cursor:
                 cursor.execute("DELETE FROM rbac_userrole")
         User.objects.exclude(
             username__in=['ChetanAdmin', 'ChetanIncharge', 'ChetanAssistant']

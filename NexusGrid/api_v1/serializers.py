@@ -103,7 +103,19 @@ class LayoutItemSerializer(serializers.ModelSerializer):
         return None
 
     def get_parent_name(self, obj):
+        if self._hide_parent(obj):
+            return None
         return obj.parent.name if obj.parent else None
+
+    def _hide_parent(self, obj):
+        scope = self.context.get('scope')
+        return scope is not None and not scope.is_admin and obj.item_type == 'room'
+
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        if self._hide_parent(obj):
+            data['parent'] = None
+        return data
 
     def get_monitoring_status(self, obj):
         if obj.item_type not in SYSTEM_TYPES:
@@ -174,8 +186,6 @@ class SystemSerializer(serializers.ModelSerializer):
 
 
 class LabSerializer(serializers.ModelSerializer):
-    instructors = UserSerializer(many=True, read_only=True)
-    assistants = UserSerializer(many=True, read_only=True)
     layout_item_id = serializers.IntegerField(source='layout_item.id', read_only=True)
     layout_item_name = serializers.CharField(source='layout_item.name', read_only=True)
     floor_id = serializers.SerializerMethodField()
@@ -190,7 +200,7 @@ class LabSerializer(serializers.ModelSerializer):
         model = Lab
         fields = [
             'id', 'lab_name', 'lab_code', 'location', 'capacity', 'dimension',
-            'quick_info', 'instructors', 'assistants',
+            'quick_info',
             'layout_item_id', 'layout_item_name', 'floor_id', 'parent_name', 'building_name', 'systems_count',
             'current_incharge', 'current_assistant',
         ]
@@ -244,6 +254,16 @@ class LabSerializer(serializers.ModelSerializer):
     def get_current_assistant(self, obj):
         return self._assignment_data(obj, LabAssignment.ROLE_ASSISTANT)
 
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        scope = self.context.get('scope')
+        if scope is not None and not scope.is_admin:
+            # Lab staff see their own lab, not the floor/building ids around it
+            # or who else is assigned where.
+            for key in ('floor_id', 'parent_name', 'building_name', 'current_incharge', 'current_assistant'):
+                data.pop(key, None)
+        return data
+
 
 # ─── Lab Assignments & Privileges Config ────────────────────────────────────
 
@@ -287,41 +307,11 @@ class MonitoringConfigSerializer(serializers.ModelSerializer):
 
 
 class LabUpdateSerializer(serializers.ModelSerializer):
-    instructor_ids = serializers.ListField(child=serializers.IntegerField(), write_only=True, required=False)
-    assistant_ids = serializers.ListField(child=serializers.IntegerField(), write_only=True, required=False)
+    """Lab details only. Staff are changed through lab assignments."""
 
     class Meta:
         model = Lab
-        fields = ['lab_name', 'lab_code', 'location', 'capacity', 'dimension', 'quick_info',
-                  'instructor_ids', 'assistant_ids']
-
-    def validate(self, attrs):
-        # M2M ids must exist and carry the matching assignable role.
-        for key, expected in (('instructor_ids', 'Lab Incharge'), ('assistant_ids', 'Lab Assistant')):
-            ids = attrs.get(key)
-            if ids is None:
-                continue
-            users = list(User.objects.filter(id__in=ids))
-            if len(users) != len(set(ids)):
-                raise serializers.ValidationError({key: 'Unknown user id(s).'})
-            wrong = [u.username for u in users if u.role != expected]
-            if wrong:
-                raise serializers.ValidationError({key: f'User(s) must have role "{expected}": {wrong}'})
-        return attrs
-
-    def update(self, instance, validated_data):
-        from django.db import transaction
-        instructor_ids = validated_data.pop('instructor_ids', None)
-        assistant_ids = validated_data.pop('assistant_ids', None)
-        with transaction.atomic():
-            for attr, value in validated_data.items():
-                setattr(instance, attr, value)
-            instance.save()
-            if instructor_ids is not None:
-                instance.instructors.set(User.objects.filter(id__in=instructor_ids))
-            if assistant_ids is not None:
-                instance.assistants.set(User.objects.filter(id__in=assistant_ids))
-        return instance
+        fields = ['lab_name', 'lab_code', 'location', 'capacity', 'dimension', 'quick_info']
 
 
 # ─── Faults ─────────────────────────────────────────────────────────────────
@@ -454,3 +444,19 @@ class SystemInfoSerializer(serializers.ModelSerializer):
             'today_uptime_seconds', 'today_uptime_formatted', 'today_date',
             'timestamp'
         ]
+
+
+class SystemInfoSummarySerializer(SystemInfoSerializer):
+    """Current health without the process list or who is logged in."""
+
+    class Meta(SystemInfoSerializer.Meta):
+        fields = [f for f in SystemInfoSerializer.Meta.fields
+                  if f not in ('top_processes', 'logged_in_users', 'users_count')]
+
+
+class LabAssignmentInputSerializer(serializers.Serializer):
+    """One lab assignment given while creating an account."""
+    lab = serializers.PrimaryKeyRelatedField(queryset=Lab.objects.all())
+    role_type = serializers.ChoiceField(choices=LabAssignment.ROLE_CHOICES)
+    start_date = serializers.DateField(required=False, allow_null=True)
+    end_date = serializers.DateField(required=False, allow_null=True)

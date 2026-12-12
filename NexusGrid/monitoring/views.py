@@ -6,7 +6,6 @@ from datetime import timedelta
 from django.conf import settings
 from django.core.cache import cache
 from django.http import JsonResponse, HttpResponse
-from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from django.utils import timezone
@@ -17,7 +16,7 @@ from system_layout.models import MonitoringConfig, System, LayoutItem, SYSTEM_TY
 logger = logging.getLogger(__name__)
 
 MAX_INGEST_BYTES = 256 * 1024
-_METRICS_CACHE_KEYS = ['dashboard_metrics_v1', 'report_metrics_v1', 'monitoring_latest_v1']
+_METRICS_CACHE_KEYS = ['report_metrics_v1', 'monitoring_latest_v1']
 
 
 def _bust_metrics_cache():
@@ -51,25 +50,38 @@ def _agent_gate(request):
 def _download_gate(request):
     if _download_authorized(request):
         return None
+    user = getattr(request, 'user', None)
+    if user and user.is_authenticated:
+        return JsonResponse({'error': 'Your role does not allow this action.'}, status=403)
     if not _expected_agent_token():
         return JsonResponse({'error': 'Agent token is not configured on the server.'}, status=503)
     return JsonResponse({'error': 'Unauthorized.'}, status=401)
 
 
 def _download_authorized(request):
+    # Agents use the deployment token; people who install agents (Administrators
+    # and Lab Assistants) may download with their session. See ROLE_ACCESS.md.
     if _agent_token_ok(request):
         return True
     user = getattr(request, 'user', None)
-    return bool(user and user.is_authenticated and getattr(user, 'role', '') in ('Administrator', 'Lab Incharge', 'Lab Assistant'))
+    return bool(user and user.is_authenticated and getattr(user, 'role', '') in ('Administrator', 'Lab Assistant'))
 
 
 def _cap_list(value, max_items):
     return value[:max_items] if isinstance(value, list) else value
 
 
-@login_required(login_url="/login/")
 def system_status_api(request):
-    """Return latest snapshots from the current-state table (read-only; AUD-BUG-007)."""
+    """Legacy full telemetry dump for the whole estate: Administrators only.
+
+    Includes logged-in users and process lists, so it is not open to every
+    signed-in account. The UI uses /api/v1/monitoring/ instead.
+    """
+    user = getattr(request, 'user', None)
+    if not (user and user.is_authenticated):
+        return JsonResponse({'detail': 'Authentication credentials were not provided.'}, status=401)
+    if getattr(user, 'role', '') != 'Administrator':
+        return JsonResponse({'detail': 'Your role does not allow this action.'}, status=403)
     infos = [
         row.latest_info
         for row in SystemCurrent.objects.select_related('latest_info').order_by('hostname')

@@ -10,6 +10,7 @@ class Notification(models.Model):
 		('resource_status_update', 'Resource Request Status Update'),
 		('admin_message', 'Admin Message'),
 		('system_alert', 'System Alert'),
+		('layout_change', 'Layout Change'),
 	]
 
 	created_by = models.ForeignKey(
