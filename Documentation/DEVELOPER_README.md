@@ -82,20 +82,20 @@ For Windows or manual deployment, run the same steps directly.
 
 The main API prefix is `api/v1/`.
 
-- Auth: login, logout, OTP signup (the legacy direct `register` endpoint returns 410), forgot password, me.
+- Auth: login, logout, forgot password, me (returns the user and their active labs). There is no signup: administrators create accounts with `users/create/`, optionally with lab assignments in the same request.
 - Contact: `POST contact/` (public, throttled; requires `CONTACT_FORM_ENABLED=true` and mail settings).
-- Dashboard: metrics and filtered summaries.
-- Layout: layout items, breadcrumbs, systems, labs.
+- Home: `home/` returns one role-specific payload (admin attention view, assistant work queue, incharge lab health).
+- Layout: `layout/view/` (one call per level), items, `items/bulk/` (atomic quick build/paste and staged saves), breadcrumbs, systems (complete list, plus `systems/lookup/` for QR codes), labs.
 - Faults: list and detail views.
 - Resources: list and detail views.
 - Reports: reports, maintenance summary, replacement costs, PC status.
 - Admin: staff activity, task sheet, budget summary.
 - Monitoring: current monitoring view, history, uptime, analytics, config.
-- Users: user list (Administrator only), create, detail, privileges stats (Administrator only), assignments, privileges config (staff read, Administrator write).
+- Users: user list, create, detail, privileges stats, privileges config and assignment changes are Administrator only; lab staff can read their own active assignments.
 - Profile: update (current-password verified) and delete account (current password required).
-- Reports and per-item monitoring/history/analytics are staff-scoped to assigned labs; Lab Incharge and students cannot use the reports API.
+- Access rules live in `api_v1/access.py`: every view declares the roles it serves (undeclared = closed) and narrows querysets through `Scope` (assigned labs; out-of-scope ids return 404). The full role × endpoint table is in `ROLE_ACCESS.md`; `api_v1/tests/test_access.py` tests it.
 
-The monitoring ingest API lives under `api/` and serves the remote agent. Ingest, offline-signal and agent/installer downloads require the `X-Agent-Token` enrolment token (or an authenticated staff session for downloads).
+The monitoring ingest API lives under `api/` and serves the remote agent. Ingest, offline-signal and agent/installer downloads require the `X-Agent-Token` enrolment token (or an Administrator / Lab Assistant session for downloads). `api/system-status/` is Administrator only.
 
 ## Monitoring Agent
 
@@ -123,8 +123,8 @@ The agent code is in `monitoring/script.py`.
 
 ## Frontend Routes
 
-- Public: landing, login, signup.
-- Protected app: dashboard, layout, faults, resources, reports (Administrator/Lab Assistant), monitoring (Administrator/Lab Incharge/Lab Assistant), system detail, users (Administrator), admin settings (Administrator), profile.
+- Public: landing, login (with forgot password).
+- Signed-in app (`/app`): home, layout, machine detail, faults, requests, machines (Administrator/Lab Assistant), reports (Administrator/Lab Assistant), people & access (Administrator), settings (Administrator), profile. No Roles accounts see a waiting-for-access screen and their profile only.
 - Role-gated routes are enforced in the client router, and the backend independently enforces roles and lab assignments on every endpoint.
 
 ## Development Notes

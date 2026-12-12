@@ -58,7 +58,7 @@ means filtered to my labs (Admin: everything).
 | `layout/systems/:id` GET | yes | scoped | scoped | 403 |
 | `layout/systems/:id` PATCH (status) | yes | scoped | 403 | 403 |
 | `layout/labs/`, `labs/:id` GET | all | scoped, no user e-mails | scoped, no user e-mails | 403 |
-| `layout/labs/:id` PATCH (lab details) | yes | scoped, details only (no staff fields) | 403 | 403 |
+| `layout/labs/:id` PATCH (lab details; staff fields removed) | yes | 403 | 403 | 403 |
 | `faults/` GET | all | my labs + own | own | 403 |
 | `faults/` POST | 403 | scoped system | scoped system | 403 |
 | `faults/:id` GET | yes | my labs + own | own | 403 |

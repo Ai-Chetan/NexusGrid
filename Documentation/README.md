@@ -2,14 +2,13 @@
 
 NexusGrid is a unified lab operations and monitoring platform for schools, colleges, and multi-lab environments. It combines live system monitoring, floor-plan based asset management, fault tracking, resource requests, reporting, notifications, and role-based access control in one web application.
 
-The goal of NexusGrid is simple: help administrators, instructors, assistants, students, and stakeholders understand what is happening across every lab, respond faster when something breaks, and make better decisions with clear operational data.
+The goal of NexusGrid is simple: help administrators, lab incharges and lab assistants understand what is happening across every lab, respond faster when something breaks, and make better decisions with clear operational data.
 
 ## Who It Is For
 
 - Administrators who need full oversight of labs, users, systems, faults, resources, and analytics.
 - Lab Incharge users who manage lab operations and assignments.
 - Lab Assistants who help monitor systems, handle requests, and keep labs running.
-- Students who need a place to raise issues and request resources.
 - Stakeholders and decision-makers who want a clear picture of infrastructure health, utilisation, and maintenance needs.
 
 ## What NexusGrid Solves
@@ -95,7 +94,8 @@ The goal of NexusGrid is simple: help administrators, instructors, assistants, s
 
 ### Users, Roles, And Privileges
 
-- Built-in roles for Administrator, Lab Incharge, Lab Assistant, Students, and No Roles.
+- Three roles: Administrator, Lab Incharge and Lab Assistant. New accounts without a role (No Roles) wait for an administrator to grant access.
+- Accounts are created by administrators only; there is no public signup. See ROLE_ACCESS.md for exactly what each role can see and do.
 - User list and user detail management.
 - Admin user creation.
 - User privilege statistics.
