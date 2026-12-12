@@ -6,7 +6,9 @@
 import { Suspense, lazy, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, ChevronDown, Download, PackagePlus, QrCode, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, Clock, Cpu, Download, HardDrive, MemoryStick, Monitor, Network, PackagePlus, QrCode, RefreshCw, Timer, Zap } from 'lucide-react';
+import { Meter } from '@/components/common/viz';
+import { IconTile } from '@/components/common/PageHeader';
 import toast from 'react-hot-toast';
 import { apiError, faultsApi, layoutApi, resourcesApi } from '@/lib/api';
 import { useAbilities } from '@/lib/access';
@@ -32,12 +34,16 @@ function duration(seconds: number | null | undefined) {
   return h ? `${h}h ${m}m` : `${m}m`;
 }
 
-function Metric({ label, value, sub, warn }: { label: string; value: string; sub?: string; warn?: boolean }) {
+function Metric({ label, value, sub, warn, icon: Icon, meter }: { label: string; value: string; sub?: string; warn?: boolean; icon: React.ElementType; meter?: number | null }) {
   return (
-    <div className="card p-3">
-      <p className="text-xs text-slate-500">{label}</p>
-      <p className={cn('text-xl font-bold tabular-nums', warn ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-slate-100')}>{value}</p>
-      {sub && <p className="text-[11px] text-slate-500 truncate">{sub}</p>}
+    <div className="card p-4 flex flex-col gap-2">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">{label}</p>
+        <Icon className={cn('w-4 h-4', warn ? 'text-red-500' : 'text-slate-400')} />
+      </div>
+      <p className={cn('text-2xl font-bold tabular-nums leading-none', warn ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white')}>{value}</p>
+      {meter !== undefined && <Meter value={meter} />}
+      {sub && <p className="text-[11px] text-slate-500 truncate" title={sub}>{sub}</p>}
     </div>
   );
 }
@@ -73,7 +79,7 @@ export default function SystemDetailPage() {
   const { itemId } = useParams<{ itemId: string }>();
   const id = Number(itemId);
   const qc = useQueryClient();
-  const { canReport, canHandleFaults, canHandleRequests, canSetMachineStatus, canSeeTelemetryHistory, isAssistant } = useAbilities();
+  const { canReport, canHandleFaults, canHandleRequests, canSetMachineStatus, canSeeTelemetryHistory, isAssistant, isIncharge } = useAbilities();
   const [dialog, setDialog] = useState<null | 'qr' | 'fault' | 'request'>(null);
   const [faultTarget, setFaultTarget] = useState<FaultLike | null>(null);
   const [requestTarget, setRequestTarget] = useState<RequestLike | null>(null);
@@ -143,7 +149,8 @@ export default function SystemDetailPage() {
         <ArrowLeft className="w-4 h-4" /> {room?.name ?? 'Layout'}
       </Link>
 
-      <div className="flex flex-col sm:flex-row sm:items-start gap-3">
+      <div className="card p-5 flex flex-col sm:flex-row sm:items-center gap-4">
+        <IconTile icon={Monitor} tone={online ? 'emerald' : latest ? 'red' : 'slate'} size="lg" />
         <div className="flex-1 min-w-0">
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100 truncate">{item.name}</h1>
           <p className="text-sm text-slate-500 flex flex-wrap items-center gap-2 mt-1">
@@ -175,12 +182,12 @@ export default function SystemDetailPage() {
       {/* Current health */}
       {latest ? (
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-          <Metric label="CPU" value={pct(latest.cpu_usage)} sub={latest.processor ?? undefined} warn={(latest.cpu_usage ?? 0) > 85} />
-          <Metric label="Memory" value={pct(latest.memory_usage_percent)} sub={`${gb(latest.memory_used)} of ${gb(latest.memory_total)}`} warn={(latest.memory_usage_percent ?? 0) > 85} />
-          <Metric label="Disk" value={pct(latest.disk_usage_percent)} sub={`${gb(latest.disk_free)} free`} warn={(latest.disk_usage_percent ?? 0) > 85} />
-          {gpu ? <Metric label="GPU" value={pct(gpu.gpu_load_percent)} sub={gpu.gpu_name} /> : <Metric label="IP address" value={latest.ip_address ?? '—'} />}
-          <Metric label="On today" value={duration(latest.today_uptime_seconds)} />
-          <Metric label="Last report" value={new Date(latest.timestamp).toLocaleTimeString()} sub={latestFetching ? 'refreshing…' : 'refreshes every 30s'} />
+          <Metric icon={Cpu} label="CPU" value={pct(latest.cpu_usage)} meter={latest.cpu_usage} sub={latest.processor ?? undefined} warn={(latest.cpu_usage ?? 0) > 85} />
+          <Metric icon={MemoryStick} label="Memory" value={pct(latest.memory_usage_percent)} meter={latest.memory_usage_percent} sub={`${gb(latest.memory_used)} of ${gb(latest.memory_total)}`} warn={(latest.memory_usage_percent ?? 0) > 85} />
+          <Metric icon={HardDrive} label="Disk" value={pct(latest.disk_usage_percent)} meter={latest.disk_usage_percent} sub={`${gb(latest.disk_free)} free`} warn={(latest.disk_usage_percent ?? 0) > 85} />
+          {gpu ? <Metric icon={Zap} label="GPU" value={pct(gpu.gpu_load_percent)} meter={gpu.gpu_load_percent} sub={gpu.gpu_name} /> : <Metric icon={Network} label="IP address" value={latest.ip_address ?? '—'} />}
+          <Metric icon={Timer} label="On today" value={duration(latest.today_uptime_seconds)} />
+          <Metric icon={Clock} label="Last report" value={new Date(latest.timestamp).toLocaleTimeString()} sub={latestFetching ? 'refreshing…' : 'refreshes every 30s'} />
         </div>
       ) : (
         <div className="card p-4 text-sm text-slate-500">No telemetry yet. Install the monitoring agent on this machine to see its health here.</div>
@@ -189,7 +196,7 @@ export default function SystemDetailPage() {
       {/* Open work on this machine */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Section title="Open faults" count={work?.faults.length}>
-          {!work?.faults.length ? <Empty>No open faults{canHandleFaults ? '' : ' that you reported'}.</Empty> : (
+          {!work?.faults.length ? <Empty>No open faults{isIncharge ? ' that you reported' : ''}.</Empty> : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-700/50">
               {work.faults.map((f) => (
                 <li key={f.fault_id} className="px-4 py-2.5 flex items-center gap-3 text-sm">

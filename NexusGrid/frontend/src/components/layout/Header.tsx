@@ -5,6 +5,7 @@ import { Bell, Megaphone, Menu, Moon, Sun } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useTheme } from '@/hooks/useTheme';
 import { useAbilities } from '@/lib/access';
+import { useAuthStore } from '@/store/authStore';
 import { notificationsApi } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import ScanButton from '@/components/common/ScanButton';
@@ -179,11 +180,12 @@ function Notifications({ isAdmin }: { isAdmin: boolean }) {
 export default function Header({ onSidebarToggle }: { onSidebarToggle: () => void }) {
   const { pathname } = useLocation();
   const { theme, toggle } = useTheme();
-  const { hasAccess, isAdmin } = useAbilities();
+  const { hasAccess, isAdmin, role } = useAbilities();
+  const labs = useAuthStore((st) => st.labs);
   const title = PAGE_TITLES.find(([re]) => re.test(pathname))?.[1] ?? 'NexusGrid';
 
   return (
-    <header className="h-14 px-3 lg:px-6 flex items-center justify-between bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 shrink-0">
+    <header className="h-14 px-3 lg:px-8 flex items-center justify-between bg-white/80 dark:bg-slate-900/80 backdrop-blur border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-20">
       <div className="flex items-center gap-2 min-w-0">
         <button
           onClick={onSidebarToggle}
@@ -192,7 +194,16 @@ export default function Header({ onSidebarToggle }: { onSidebarToggle: () => voi
         >
           <Menu className="w-5 h-5" />
         </button>
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">{title}</h2>
+        {/* Phones: page title. Desktop: the page shows its own title, so show context instead. */}
+        <h2 className="lg:hidden text-base font-semibold text-slate-900 dark:text-slate-100 truncate">{title}</h2>
+        <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500">
+          <span>{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+          {role !== 'No Roles' && (
+            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium">
+              {role}{!isAdmin && labs.length ? ` · ${labs.length} lab${labs.length > 1 ? 's' : ''}` : ''}
+            </span>
+          )}
+        </div>
       </div>
       <div className="flex items-center gap-1">
         {/* QR scanning happens on phones: keep it one tap away in the header there. */}

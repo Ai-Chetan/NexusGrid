@@ -103,6 +103,16 @@ class AccessMatrixTests(ScopedFixture):
         self.assertTrue(admin_view['can']['assign'])
         self.assertEqual({a['username'] for a in admin_view['lab']['assignments']}, {'inc_a', 'asst_a'})
 
+    def test_layout_view_rolls_up_container_health(self):
+        root = self.client_for(self.admin).get('/api/v1/layout/view/').data
+        block_a = next(c for c in root['children'] if c['id'] == self.building_a.id)
+        self.assertEqual(block_a['stats']['devices'], 2)          # PC-A1 + PC-A2
+        self.assertEqual(block_a['stats']['faults'], 3)           # fault_a1, fault_a1_by_inc, fault_a2
+        self.assertEqual({r['name'] for r in block_a['stats']['rooms']}, {'LabA1', 'LabA2'})
+        mine = self.client_for(self.asst).get('/api/v1/layout/view/').data['children'][0]
+        self.assertEqual(mine['stats']['devices'], 1)
+        self.assertEqual(mine['stats']['rooms'], [])               # a room lists no sub-rooms
+
     def test_layout_writes(self):
         new_pc = {'name': 'PC-NEW', 'item_type': 'computer', 'parent': self.room_a1.id}
         self.assertEqual(self.client_for(self.inc).post('/api/v1/layout/items/', new_pc, format='json').status_code, 403)

@@ -53,8 +53,15 @@ export const STATE_STYLE: Record<DeviceState, { label: string; dot: string; ring
 // Plan geometry: tiles snap to a 24px grid (same grid the old canvas saved positions on).
 export const SNAP = 24;
 export const snap = (v: number) => Math.round(v / SNAP) * SNAP;
-export const TILE = {
-  device: { w: 132, h: 84, stepX: 144, stepY: 96 },
-  container: { w: 168, h: 96, stepX: 192, stepY: 120 },
+export const TILE: Record<string, { w: number; h: number; stepX: number; stepY: number }> = {
+  device: { w: 148, h: 132, stepX: 168, stepY: 168 },
+  room: { w: 240, h: 196, stepX: 264, stepY: 216 },
+  floor: { w: 312, h: 168, stepX: 336, stepY: 192 },
+  building: { w: 216, h: 268, stepX: 240, stepY: 288 },
 };
-export const tileSize = (t: string) => (CONTAINER_TYPES.has(t) ? TILE.container : TILE.device);
+export const tileSize = (t: string) => TILE[t] ?? TILE.device;
+
+/** Hex colour per device state, for tinting the illustrations. */
+export const STATE_HEX: Record<DeviceState, string> = {
+  fault: '#ef4444', request: '#3b82f6', broken: '#b91c1c', online: '#10b981', on: '#34d399', off: '#94a3b8', unknown: '#cbd5e1',
+};

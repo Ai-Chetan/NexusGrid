@@ -29,7 +29,7 @@
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 font-sans antialiased
+    @apply bg-slate-100/70 text-slate-900 font-sans antialiased
            dark:bg-slate-950 dark:text-slate-100;
   }
 
@@ -49,22 +49,34 @@
 
 @layer components {
   /* ── Sidebar ───────────────────────────────────── */
+  /* Sidebar is always dark (brand surface) in both themes. */
   .sidebar-link {
-    @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
-           text-slate-600 dark:text-slate-400
-           hover:bg-slate-100 dark:hover:bg-slate-800
-           hover:text-slate-900 dark:hover:text-slate-100
-           transition-colors;
+    @apply relative flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium
+           text-slate-400 hover:bg-white/5 hover:text-white transition-colors;
   }
   .sidebar-link.active {
-    @apply bg-brand-600 text-white hover:bg-brand-700 hover:text-white;
+    @apply bg-gradient-to-r from-brand-600/90 to-indigo-600/70 text-white shadow-lg shadow-brand-900/40;
+  }
+  .sidebar-link.active::before {
+    content: '';
+    @apply absolute -left-3 top-2 bottom-2 w-1 rounded-r-full bg-sky-300;
   }
 
   /* ── Card ──────────────────────────────────────── */
   .card {
-    @apply bg-white dark:bg-slate-800/60 rounded-xl
-           border border-slate-200 dark:border-slate-700
-           shadow-sm;
+    @apply bg-white dark:bg-slate-900 rounded-2xl
+           border border-slate-200/80 dark:border-slate-800
+           shadow-[0_1px_2px_rgba(15,23,42,0.04),0_4px_16px_-8px_rgba(15,23,42,0.08)];
+  }
+  /* Aligned list tables: header and rows share one grid template (set per table). */
+  .tbl-head {
+    @apply hidden md:grid items-center gap-4 px-5 py-2.5 text-[11px] font-semibold uppercase tracking-wider
+           text-slate-500 dark:text-slate-400 bg-slate-50/80 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800;
+  }
+  .tbl-row {
+    @apply flex flex-wrap md:grid items-center gap-x-4 gap-y-2 px-5 py-3.5
+           border-b border-slate-100 dark:border-slate-800 last:border-0
+           hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors;
   }
 
   /* ── Buttons ───────────────────────────────────── */
@@ -117,7 +129,7 @@
   /* ── Badge ─────────────────────────────────────── */
   .badge {
     @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs
-           font-medium border;
+           font-medium border whitespace-nowrap;
   }
 
   /* ── Table ─────────────────────────────────────── */

@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ChevronRight, ClipboardPaste, Copy, Download, Grid3x3, Home, LayoutGrid, Loader2, Network, Pencil, Plus,
+  ChevronRight, ClipboardPaste, Layers3, Copy, Download, Grid3x3, Home, LayoutGrid, Loader2, Network, Pencil, Plus,
   Redo2, Search, Trash2, Undo2, X, Zap,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -22,6 +22,10 @@ import EmptyState from '@/components/common/EmptyState';
 import ErrorState from '@/components/common/ErrorState';
 import type { LayoutChild, LayoutTreeNode, LayoutView } from '@/types';
 import { CONTAINER_TYPES, STATE_STYLE, TYPE_LABEL, deviceState, iconFor, snap, tileSize, type DeviceState } from './itemMeta';
+import BuildingSection from './BuildingSection';
+import { plural } from './Tiles';
+import { IconTile } from '@/components/common/PageHeader';
+import { HealthBar, Ring } from '@/components/common/viz';
 import PlanCanvas, { autoPlace, type PlanItem } from './PlanCanvas';
 import {
   AddItemModal, DeleteConfirm, LabStaff, PasteModal, QuickBuildModal, RenameModal, readClipboard, writeClipboard,
@@ -49,7 +53,7 @@ function historyReducer(h: History, a: HistoryAction): History {
 
 const isDirty = (s: Staged) => Object.keys(s.pos).length > 0 || Object.keys(s.names).length > 0 || s.deletes.length > 0;
 
-type ViewMode = 'plan' | 'grid';
+type ViewMode = 'plan' | 'grid' | 'section';
 const VIEW_KEY = 'nexusgrid-layout-view';
 const initialViewMode = (): ViewMode => {
   const saved = localStorage.getItem(VIEW_KEY);
@@ -74,7 +78,7 @@ function GridView({ items, edit, selected, onToggle, onOpen }: {
               type="button"
               onClick={() => (edit ? onToggle(child.id) : onOpen(child))}
               className={cn(
-                'w-full text-left card p-3 border-2 hover:shadow-md transition-shadow',
+                'w-full text-left card p-3.5 border-2 hover:-translate-y-0.5 hover:shadow-lg transition-all',
                 state ? state.ring : '',
                 selected.has(child.id) && 'ring-2 ring-brand-500',
               )}
@@ -84,7 +88,12 @@ function GridView({ items, edit, selected, onToggle, onOpen }: {
                 {state && <span className={cn('ml-auto w-2.5 h-2.5 rounded-full', state.dot)} title={state.label} />}
               </span>
               <span className="block mt-1 text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{name}</span>
-              {CONTAINER_TYPES.has(child.item_type) && <span className="text-[11px] text-slate-500">{child.child_count ?? 0} inside</span>}
+              {CONTAINER_TYPES.has(child.item_type) && child.stats && (
+                <span className="block mt-2 space-y-1.5">
+                  <HealthBar stats={child.stats} />
+                  <span className="block text-[11px] text-slate-500">{plural(child.stats.devices, 'machine')}{child.stats.faults ? ` · ${child.stats.faults} faults` : ''}</span>
+                </span>
+              )}
               {state && <span className="text-[11px] text-slate-500">{state.label}</span>}
             </button>
           </li>
@@ -112,7 +121,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
   const [history, dispatch] = useReducer(historyReducer, FRESH);
   const { staged, undo, redo } = history;
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [viewMode, setViewMode] = useState<ViewMode>(initialViewMode);
+  const [viewMode, setViewMode] = useState<ViewMode>(() => (initialViewMode() === 'grid' ? 'grid' : 'section'));
   const [showNetwork, setShowNetwork] = useState(false);
   const [filter, setFilter] = useState('');
   const [fitKey, setFitKey] = useState(0);
@@ -345,61 +354,105 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
   const dirty = isDirty(staged);
   const rootLabel = isAdmin ? 'Estate' : 'My labs';
 
+  const totals = children.reduce((acc, c) => {
+    const st = c.stats;
+    if (st) { acc.devices += st.devices; acc.online += st.online; acc.offline += st.offline; acc.broken += st.broken; acc.faults += st.faults; acc.requests += st.requests; }
+    return acc;
+  }, { devices: 0, online: 0, offline: 0, broken: 0, faults: 0, requests: 0 });
+  const LevelIcon = iconFor(levelType === 'root' ? (isAdmin ? 'building' : 'room') : levelType);
+  const levelTone = ({ root: 'sky', building: 'violet', floor: 'brand', room: 'emerald' } as const)[levelType as 'root'] ?? 'brand';
+  const title = data?.lab?.name ?? data?.node?.name ?? rootLabel;
+  const subtitle = isRoom ? [data?.lab?.code, data?.lab?.location].filter(Boolean).join(' · ') || 'Lab'
+    : levelType === 'root' ? (isAdmin ? plural(children.length, 'building') : `${plural(children.length, 'lab')} assigned to you`)
+      : `${TYPE_LABEL[levelType] ?? levelType} · ${plural(children.length, levelType === 'building' ? 'floor' : 'room')}`;
+  const effectiveView: ViewMode = edit && viewMode === 'section' ? 'plan' : levelType !== 'building' && viewMode === 'section' ? 'plan' : viewMode;
+  const viewOptions = ([
+    ...(levelType === 'building' ? [['section', Layers3, 'Section']] : []),
+    ['plan', LayoutGrid, 'Plan'], ['grid', Grid3x3, 'List'],
+  ] as [ViewMode, React.ElementType, string][]);
+
   return (
     <div className="space-y-4 animate-fade-in">
-      {/* Breadcrumb: lab staff start at their own lab */}
-      <nav className="flex items-center gap-1 flex-wrap text-sm" aria-label="Breadcrumb">
-        {(isAdmin || myLabs.length > 1 || parentId == null) ? (
-          <Link to="/app/layout" className={cn('flex items-center gap-1 text-slate-500 hover:text-brand-600', edit && 'pointer-events-none opacity-50')}>
-            <Home className="w-3.5 h-3.5" /> {rootLabel}
-          </Link>
-        ) : null}
-        {(data?.crumbs ?? []).map((c, i, arr) => (
-          <span key={c.id} className="flex items-center gap-1">
-            {(i > 0 || isAdmin || myLabs.length > 1) && <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
-            {i < arr.length - 1
-              ? <Link to={`/app/layout/${c.id}`} className={cn('text-slate-500 hover:text-brand-600', edit && 'pointer-events-none opacity-50')}>{c.name}</Link>
-              : <span className="font-semibold text-slate-900 dark:text-slate-100">{c.name}</span>}
-          </span>
-        ))}
-      </nav>
-
-      {isRoom && data?.lab && (
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{data.lab.name}{data.lab.code && <span className="ml-2 text-xs font-normal text-slate-500">{data.lab.code}</span>}</h1>
-            <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-xs text-slate-500">
-              {(Object.keys(STATE_STYLE) as DeviceState[]).filter((s) => counts[s]).map((s) => (
-                <span key={s} className="flex items-center gap-1"><span className={cn('w-2 h-2 rounded-full', STATE_STYLE[s].dot)} />{counts[s]} {STATE_STYLE[s].label.toLowerCase()}</span>
-              ))}
+      {/* Hero: where am I, and how healthy is everything here */}
+      <section className="card relative overflow-hidden">
+        <div aria-hidden className="absolute inset-0 bg-gradient-to-r from-brand-500/[0.07] via-transparent to-emerald-500/[0.06] pointer-events-none" />
+        <div className="relative p-5 flex flex-col lg:flex-row lg:items-center gap-5">
+          <div className="flex items-start gap-4 min-w-0 flex-1">
+            <IconTile icon={LevelIcon} tone={levelTone} size="lg" />
+            <div className="min-w-0 flex-1">
+              <nav className="flex items-center gap-1 flex-wrap text-xs mb-1" aria-label="Breadcrumb">
+                {parentId != null && (isAdmin || myLabs.length > 1) && (
+                  <Link to="/app/layout" className={cn('flex items-center gap-1 text-slate-500 hover:text-brand-600', edit && 'pointer-events-none opacity-50')}>
+                    <Home className="w-3 h-3" /> {rootLabel}
+                  </Link>
+                )}
+                {(data?.crumbs ?? []).slice(0, -1).map((c, i) => (
+                  <span key={c.id} className="flex items-center gap-1">
+                    {(i > 0 || isAdmin || myLabs.length > 1) && <ChevronRight className="w-3 h-3 text-slate-400" />}
+                    <Link to={`/app/layout/${c.id}`} className={cn('text-slate-500 hover:text-brand-600', edit && 'pointer-events-none opacity-50')}>{c.name}</Link>
+                  </span>
+                ))}
+              </nav>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white truncate">{title}</h1>
+              <p className="text-sm text-slate-500">{subtitle}</p>
             </div>
           </div>
-          {can.assign && data.lab.assignments && <LabStaff labId={data.lab.id} labName={data.lab.name} assignments={data.lab.assignments} />}
+
+          {isRoom ? (
+            <div className="flex flex-wrap gap-2 lg:max-w-[46%]">
+              {(['fault', 'request', 'broken', 'online', 'on', 'off'] as DeviceState[]).map((st) => (
+                <span key={st} className={cn('inline-flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-xl text-xs font-medium ring-1 ring-slate-200 dark:ring-slate-700 bg-white/70 dark:bg-slate-800/60', !counts[st] && 'opacity-40')}>
+                  <span className={cn('w-2.5 h-2.5 rounded-full', STATE_STYLE[st].dot)} />
+                  <span className="tabular-nums font-bold text-slate-800 dark:text-slate-100">{counts[st] ?? 0}</span>
+                  <span className="text-slate-500">{STATE_STYLE[st].label}</span>
+                </span>
+              ))}
+            </div>
+          ) : totals.devices > 0 ? (
+            <div className="flex items-center gap-5 lg:w-[46%]">
+              <Ring value={totals.online} total={totals.devices} size={64} label="Machines online" />
+              <div className="flex-1 min-w-0 space-y-2">
+                <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+                  <span><strong className="tabular-nums">{totals.devices}</strong> <span className="text-slate-500">machines</span></span>
+                  <span className="text-red-600 dark:text-red-400"><strong className="tabular-nums">{totals.faults}</strong> open faults</span>
+                  <span className="text-blue-600 dark:text-blue-400"><strong className="tabular-nums">{totals.requests}</strong> requests</span>
+                </div>
+                <HealthBar stats={totals} showLegend />
+              </div>
+            </div>
+          ) : null}
         </div>
-      )}
+        {isRoom && can.assign && data?.lab?.assignments && (
+          <div className="relative border-t border-slate-100 dark:border-slate-800 px-5 py-3">
+            <LabStaff labId={data.lab.id} labName={data.lab.name} assignments={data.lab.assignments} />
+          </div>
+        )}
+      </section>
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden" role="group" aria-label="View">
-          {([['plan', LayoutGrid, 'Plan'], ['grid', Grid3x3, 'List']] as const).map(([mode, Icon, label]) => (
-            <button key={mode} type="button" onClick={() => { setViewMode(mode); localStorage.setItem(VIEW_KEY, mode); }}
-              className={cn('px-3 py-1.5 text-sm flex items-center gap-1.5', viewMode === mode ? 'bg-brand-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300')}
-              aria-pressed={viewMode === mode}>
+      <div className={cn('card px-3 py-2.5 flex flex-wrap items-center gap-2', edit && 'ring-2 ring-amber-400/70 bg-amber-50/60 dark:bg-amber-950/20')}>
+        <div className="flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800" role="group" aria-label="View">
+          {viewOptions.filter(([m]) => !(edit && m === 'section')).map(([mode, Icon, label]) => (
+            <button key={mode} type="button" onClick={() => { setViewMode(mode); if (mode !== 'section') localStorage.setItem(VIEW_KEY, mode); }}
+              className={cn('px-3 py-1.5 text-sm rounded-lg flex items-center gap-1.5 font-medium transition-colors',
+                effectiveView === mode ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200')}
+              aria-pressed={effectiveView === mode}>
               <Icon className="w-4 h-4" />{label}
             </button>
           ))}
         </div>
-        {isRoom && hasHubs && viewMode === 'plan' && (
-          <button type="button" className={cn('btn-secondary !py-1.5', showNetwork && 'ring-2 ring-cyan-400')} onClick={() => setShowNetwork((v) => !v)} aria-pressed={showNetwork}>
+        {isRoom && hasHubs && effectiveView === 'plan' && (
+          <button type="button" className={cn('btn-secondary !py-1.5', showNetwork && '!bg-cyan-50 !border-cyan-300 text-cyan-700 dark:!bg-cyan-950/40')} onClick={() => setShowNetwork((v) => !v)} aria-pressed={showNetwork}>
             <Network className="w-4 h-4" /> Network
           </button>
         )}
-        {items.length > 12 && (
+        {items.length > 12 && effectiveView !== 'section' && (
           <div className="relative">
             <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input className="input !py-1.5 pl-8 !w-44" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find by name" aria-label="Find by name" />
+            <input className="input !py-1.5 pl-8 !w-48" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find by name" aria-label="Find by name" />
           </div>
         )}
+        {edit && <span className="text-xs text-amber-800 dark:text-amber-300 font-medium">Editing · drag to move, Shift-click to select several{!isAdmin && ' · admins are notified'}</span>}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {!edit && isRoom && children.some((c) => c.code) && (
@@ -413,8 +466,10 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
           )}
           {edit && (
             <>
-              <button type="button" className="btn-ghost !px-2" onClick={doUndo} disabled={!undo.length} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="w-4 h-4" /></button>
-              <button type="button" className="btn-ghost !px-2" onClick={doRedo} disabled={!redo.length} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 className="w-4 h-4" /></button>
+              <div className="flex">
+                <button type="button" className="btn-ghost !px-2" onClick={doUndo} disabled={!undo.length} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="w-4 h-4" /></button>
+                <button type="button" className="btn-ghost !px-2" onClick={doRedo} disabled={!redo.length} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 className="w-4 h-4" /></button>
+              </div>
               {can.child_types.length > 0 && <button type="button" className="btn-secondary !py-1.5" onClick={() => setModal('add')}><Plus className="w-4 h-4" /> Add</button>}
               <button type="button" className="btn-secondary !py-1.5" onClick={arrange} disabled={!items.length} title="Arrange everything here in a tidy grid"><LayoutGrid className="w-4 h-4" /> Arrange</button>
               <button type="button" className="btn-secondary !py-1.5" onClick={copy} disabled={!items.length} title={selected.size ? 'Copy selected' : 'Copy everything here'}><Copy className="w-4 h-4" /> Copy</button>
@@ -429,26 +484,25 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
           )}
         </div>
       </div>
-      {edit && (
-        <p className="text-xs text-slate-500">
-          Drag to move (Shift-click to select several). Changes are kept here until you press Save{!isAdmin && '; administrators are notified'}.
-        </p>
-      )}
 
       {/* Content */}
       {isLoading ? (
-        <div className="flex items-center justify-center h-64 card"><Loader2 className="w-6 h-6 animate-spin text-brand-500" /></div>
+        <div className="flex items-center justify-center h-[420px] card"><Loader2 className="w-6 h-6 animate-spin text-brand-500" /></div>
       ) : items.length === 0 ? (
-        <EmptyState
-          icon={<LayoutGrid className="w-7 h-7" />}
-          title={parentId == null && !isAdmin ? 'No labs assigned' : 'Nothing here yet'}
-          description={parentId == null && !isAdmin
-            ? 'Ask an administrator to assign your labs.'
-            : can.child_types.length ? 'Add items, or use Quick build to create many at once.' : undefined}
-          action={can.child_types.length ? <button className="btn-primary" onClick={() => setModal('quick')}><Zap className="w-4 h-4" /> Quick build</button> : undefined}
-        />
-      ) : viewMode === 'plan' ? (
-        <PlanCanvas items={visible} edit={edit} selected={selected} showNetwork={showNetwork} onSelect={onSelect} onMove={onMove} onOpen={onOpen} fitKey={fitKey} />
+        <div className="card">
+          <EmptyState
+            icon={<LayoutGrid className="w-7 h-7" />}
+            title={parentId == null && !isAdmin ? 'No labs assigned' : 'Nothing here yet'}
+            description={parentId == null && !isAdmin
+              ? 'Ask an administrator to assign your labs.'
+              : can.child_types.length ? 'Add items, or use Quick build to create many at once.' : undefined}
+            action={can.child_types.length ? <button className="btn-primary" onClick={() => setModal('quick')}><Zap className="w-4 h-4" /> Quick build</button> : undefined}
+          />
+        </div>
+      ) : effectiveView === 'section' ? (
+        <BuildingSection floors={children} buildingName={title} />
+      ) : effectiveView === 'plan' ? (
+        <PlanCanvas items={visible} edit={edit} selected={selected} showNetwork={showNetwork} onSelect={onSelect} onMove={onMove} onOpen={onOpen} fitKey={fitKey} level={levelType} />
       ) : (
         <GridView items={[...visible].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))} edit={edit} selected={selected}
           onToggle={(itemId) => onSelect(itemId, true)} onOpen={onOpen} />

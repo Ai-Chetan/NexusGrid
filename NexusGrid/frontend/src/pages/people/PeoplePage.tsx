@@ -5,12 +5,12 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Copy, KeyRound, Loader2, Plus, PlusCircle, Search, Shield, Trash2, UserCog, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Copy, KeyRound, Loader2, Plus, PlusCircle, Search, Shield, Trash2, UserCog, Users, Wrench, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { apiError, labsApi, privilegesApi, usersApi, type NewAssignment } from '@/lib/api';
 import { cn, formatDate } from '@/lib/utils';
 import { useAuthStore } from '@/store/authStore';
-import PageHeader from '@/components/common/PageHeader';
+import PageHeader, { IconTile } from '@/components/common/PageHeader';
 import Modal from '@/components/common/Modal';
 import ErrorState from '@/components/common/ErrorState';
 import EmptyState from '@/components/common/EmptyState';
@@ -24,6 +24,7 @@ const ROLE_TONE: Record<Role, string> = {
   'Lab Assistant': 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800',
   'No Roles': 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800',
 };
+const USER_COLS = 'md:grid-cols-[minmax(0,1.2fr)_160px_minmax(0,1fr)_200px]';
 const roleLabel = (r: Role) => (r === 'No Roles' ? 'Waiting for access' : r);
 const roleType = (r: Role): 'incharge' | 'assistant' | null => (r === 'Lab Incharge' ? 'incharge' : r === 'Lab Assistant' ? 'assistant' : null);
 
@@ -234,30 +235,33 @@ function LabCoverage({ labs, focusLab }: { labs: Lab[]; focusLab: number | null 
   return (
     <section className="card overflow-hidden">
       <header className="px-4 py-3 flex items-center justify-between border-b border-slate-100 dark:border-slate-700/60">
-        <h2 className="text-sm font-semibold">Lab coverage</h2>
+        <h2 className="flex items-center gap-2.5 text-sm font-semibold"><IconTile icon={UserCog} tone="amber" size="sm" />Lab coverage</h2>
         <label className="text-xs text-slate-500 flex items-center gap-1.5"><input type="checkbox" checked={onlyGaps} onChange={(e) => setOnlyGaps(e.target.checked)} /> Only labs missing staff</label>
       </header>
       {!shown.length ? <p className="px-4 py-6 text-sm text-slate-500 text-center">Every lab has an incharge and an assistant.</p> : (
-        <ul className="divide-y divide-slate-100 dark:divide-slate-700/50">
+        <div>
+          <div className="tbl-head md:grid-cols-[minmax(0,1fr)_220px_220px_90px]"><span>Lab</span><span>Incharge</span><span>Assistant</span><span /></div>
           {shown.map((l) => (
-            <li key={l.id} className={cn('px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm', l.id === focusLab && 'bg-amber-50 dark:bg-amber-900/20')}>
-              <span className="font-medium flex-1 min-w-32">{l.lab_name}</span>
+            <div key={l.id} className={cn('tbl-row md:grid-cols-[minmax(0,1fr)_220px_220px_90px] text-sm', l.id === focusLab && 'bg-amber-50 dark:bg-amber-900/20')}>
+              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate basis-full md:basis-auto">{l.lab_name}</span>
               {(['incharge', 'assistant'] as const).map((role) => {
                 const holder = role === 'incharge' ? l.current_incharge : l.current_assistant;
                 const Icon = role === 'incharge' ? UserCog : Wrench;
-                return (
-                  <span key={role} className="flex items-center gap-1.5 w-48">
-                    <Icon className="w-3.5 h-3.5 text-slate-400" />
-                    {holder ? <span>{holder.username}</span> : (
-                      <button className="text-red-600 dark:text-red-400 text-xs underline" onClick={() => setAssign({ lab: l, role })}>Assign {role}</button>
-                    )}
+                return holder ? (
+                  <span key={role} className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-full bg-gradient-to-br from-brand-400 to-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">{holder.username.charAt(0).toUpperCase()}</span>
+                    <span className="truncate">{holder.username}</span>
                   </span>
+                ) : (
+                  <button key={role} className="inline-flex items-center gap-1.5 justify-self-start px-2.5 py-1 rounded-lg border border-dashed border-red-300 dark:border-red-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30" onClick={() => setAssign({ lab: l, role })}>
+                    <Icon className="w-3.5 h-3.5" /> Assign {role}
+                  </button>
                 );
               })}
-              <button className="text-xs text-brand-600" onClick={() => setHistoryLab(l)}>History</button>
-            </li>
+              <button className="text-xs font-medium text-brand-600 md:justify-self-end" onClick={() => setHistoryLab(l)}>History</button>
+            </div>
           ))}
-        </ul>
+        </div>
       )}
       {assign && <AssignModal labId={assign.lab.id} labName={assign.lab.lab_name} role={assign.role} onClose={() => setAssign(null)} onDone={() => invalidate(qc)} />}
       {historyLab && <LabHistory lab={historyLab} onClose={() => setHistoryLab(null)} />}
@@ -317,7 +321,7 @@ export default function PeoplePage() {
 
   return (
     <div className="space-y-5 animate-fade-in">
-      <PageHeader title="People & access" description="Create accounts, set roles and decide who looks after which lab."
+      <PageHeader icon={Users} tone="violet" title="People & access" description="Create accounts, set roles and decide who looks after which lab."
         actions={<button className="btn-primary" onClick={() => setDialog({ kind: 'create' })}><PlusCircle className="w-4 h-4" /> Create account</button>} />
 
       <LabCoverage labs={labs} focusLab={focusLab} />
@@ -346,23 +350,32 @@ export default function PeoplePage() {
           : isLoading ? <p className="p-8 text-center text-sm text-slate-500">Loading…</p>
             : !shown.length ? <EmptyState title="Nobody matches" />
               : (
-                <ul className="divide-y divide-slate-100 dark:divide-slate-700/50">
+                <div>
+                  <div className={cn('tbl-head', USER_COLS)}><span>Person</span><span>Role</span><span>Labs</span><span className="text-right">Actions</span></div>
                   {shown.map((u) => (
-                    <li key={u.id} className="px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                      <div className="min-w-0 flex-1 basis-56">
-                        <p className="text-sm font-medium truncate">{u.username}{u.id === me?.id && <span className="ml-2 text-[10px] uppercase text-brand-600">you</span>}</p>
-                        <p className="text-xs text-slate-500 truncate">{u.email} · joined {formatDate(u.date_joined)}</p>
+                    <div key={u.id} className={cn('tbl-row', USER_COLS)}>
+                      <div className="flex items-center gap-3 min-w-0 flex-1 basis-56 md:basis-auto">
+                        <span className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-400 to-indigo-600 text-white text-sm font-bold flex items-center justify-center shrink-0">{u.username.charAt(0).toUpperCase()}</span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold truncate">{u.username}{u.id === me?.id && <span className="ml-2 px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/40 text-[10px] uppercase text-brand-600">you</span>}</p>
+                          <p className="text-xs text-slate-500 truncate">{u.email} · joined {formatDate(u.date_joined)}</p>
+                        </div>
                       </div>
-                      <RoleBadge role={u.role} />
-                      <span className="text-xs text-slate-500 w-48 truncate" title={u.assigned_labs.join(', ')}>{u.assigned_labs.length ? u.assigned_labs.join(', ') : roleType(u.role) ? 'No labs yet' : ''}</span>
-                      <span className="flex gap-1 ml-auto">
-                        <button className="btn-ghost !py-1 !px-2 text-xs" disabled={u.id === me?.id} onClick={() => setDialog({ kind: 'role', user: u })}><Shield className="w-3.5 h-3.5" /> Role</button>
-                        {roleType(u.role) && <button className="btn-ghost !py-1 !px-2 text-xs" onClick={() => setDialog({ kind: 'labs', user: u })}><UserCog className="w-3.5 h-3.5" /> Labs</button>}
-                        {u.id !== me?.id && <button className="btn-ghost !p-1.5 text-red-500" aria-label={`Delete ${u.username}`} onClick={() => setDialog({ kind: 'delete', user: u })}><Trash2 className="w-3.5 h-3.5" /></button>}
+                      <span><RoleBadge role={u.role} /></span>
+                      <span className="flex flex-wrap gap-1 min-w-0">
+                        {u.assigned_labs.length ? u.assigned_labs.slice(0, 3).map((l) => (
+                          <span key={l} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[140px]">{l}</span>
+                        )) : <span className="text-xs text-slate-400">{roleType(u.role) ? 'No labs yet' : '—'}</span>}
+                        {u.assigned_labs.length > 3 && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-500" title={u.assigned_labs.join(', ')}>+{u.assigned_labs.length - 3}</span>}
                       </span>
-                    </li>
+                      <span className="flex justify-end gap-1 ml-auto md:ml-0">
+                        <button className="btn-ghost !py-1 !px-2 text-xs" disabled={u.id === me?.id} onClick={() => setDialog({ kind: 'role', user: u })}><Shield className="w-3.5 h-3.5" /> Role</button>
+                        <button className={cn('btn-ghost !py-1 !px-2 text-xs', !roleType(u.role) && 'invisible')} onClick={() => setDialog({ kind: 'labs', user: u })}><UserCog className="w-3.5 h-3.5" /> Labs</button>
+                        <button className={cn('btn-ghost !p-1.5 text-red-500', u.id === me?.id && 'invisible')} aria-label={`Delete ${u.username}`} onClick={() => setDialog({ kind: 'delete', user: u })}><Trash2 className="w-3.5 h-3.5" /></button>
+                      </span>
+                    </div>
                   ))}
-                </ul>
+                </div>
               )}
       </div>
 

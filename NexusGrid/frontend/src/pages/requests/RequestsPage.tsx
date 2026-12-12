@@ -40,6 +40,9 @@ function EditOwnRequest({ request, onClose }: { request: ResourceRequest; onClos
   );
 }
 
+const COLS = 'md:grid-cols-[minmax(0,1fr)_110px_120px_170px_118px]';
+const COLS_INC = 'md:grid-cols-[minmax(0,1fr)_120px_150px_96px]';
+
 export default function RequestsPage() {
   const { isAdmin, isAssistant, isIncharge, canReport, canHandleRequests } = useAbilities();
   const qc = useQueryClient();
@@ -66,13 +69,14 @@ export default function RequestsPage() {
   return (
     <div className="space-y-4 animate-fade-in">
       <PageHeader
+        icon={Package} tone="sky"
         title={isIncharge ? 'My requests' : 'Requests'}
         description={isAdmin ? 'Approve, deny or fulfil requests, and record what they cost.'
           : isAssistant ? 'Requests in your labs, and any you raised.' : 'Requests you raised and their decisions.'}
         actions={canReport ? <button className="btn-primary" onClick={() => setRaiseOpen(true)}><Plus className="w-4 h-4" /> Request resource</button> : undefined}
       />
 
-      <div className="card p-3 flex flex-wrap gap-2 items-center">
+      <div className="card p-3 flex flex-wrap gap-2 items-center mb-4">
         <SearchBox value={get('search')} onChange={(v) => set({ search: v })} placeholder="Search machine, lab, item" />
         <select className="input !w-auto" value={get('status')} onChange={(e) => set({ status: e.target.value })} aria-label="Status">
           <option value="all">All statuses</option><option value="Pending">Pending</option><option value="Fulfilled">Fulfilled</option><option value="Denied">Denied</option>
@@ -91,13 +95,14 @@ export default function RequestsPage() {
             : !data?.results.length ? <EmptyState icon={<Package className="w-7 h-7" />} title="No requests match" description="Try another status or time range." />
               : (
                 <>
-                  <ul className="divide-y divide-slate-100 dark:divide-slate-700/50">
+                  <div className={cn('tbl-head', isIncharge ? COLS_INC : COLS)}><span>Item & machine</span>{!isIncharge && <span className="text-right">Cost</span>}<span>Status</span><span>{isIncharge ? 'Requested' : 'Requested by'}</span><span className="text-right">Actions</span></div>
+                  <div>
                     {data.results.map((r) => {
                       const ageDays = Math.floor((dataUpdatedAt - new Date(r.requested_at).getTime()) / 864e5);
                       return (
-                        <li key={r.resource_id} id={`row-${r.resource_id}`}
-                          className={cn('px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1.5', highlight === r.resource_id && 'bg-amber-50 dark:bg-amber-900/20 animate-highlight-pulse')}>
-                          <div className="min-w-0 flex-1 basis-60">
+                        <div key={r.resource_id} id={`row-${r.resource_id}`}
+                          className={cn('tbl-row', isIncharge ? COLS_INC : COLS, highlight === r.resource_id && 'bg-amber-50 dark:bg-amber-900/20 animate-highlight-pulse')}>
+                          <div className="min-w-0 flex-1 basis-60 md:basis-auto">
                             <p className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
                               {r.resource_name} ×{r.quantity}
                               <span className="font-normal text-slate-500"> · <MachineLink itemId={r.system_item_id}>{r.system_host_name}</MachineLink> · {r.lab_name ?? 'No lab'}</span>
@@ -109,13 +114,13 @@ export default function RequestsPage() {
                               </p>
                             )}
                           </div>
-                          {r.line_total != null && !isIncharge && <span className="text-sm tabular-nums text-slate-700 dark:text-slate-300">₹{r.line_total.toFixed(2)}</span>}
-                          <StatusBadge status={r.status} />
-                          <div className="text-xs text-slate-500 w-36">
+                          {!isIncharge && <span className="text-sm tabular-nums text-slate-700 dark:text-slate-300 md:text-right">{r.line_total != null ? `₹${r.line_total.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : <span className="text-slate-300 dark:text-slate-600">—</span>}</span>}
+                          <span><StatusBadge status={r.status} /></span>
+                          <div className="text-xs text-slate-500 min-w-0">
                             {!isIncharge && <p className="truncate">by {r.requested_by_username}</p>}
                             <p className={cn(r.status === 'Pending' && ageDays >= 7 && 'text-red-600 dark:text-red-400 font-semibold')}>{timeAgo(r.requested_at)}</p>
                           </div>
-                          <div className="flex items-center gap-1 ml-auto">
+                          <div className="flex items-center justify-end gap-1 ml-auto md:ml-0">
                             {canHandleRequests && (
                               <button className="btn-secondary !py-1 !px-2 text-xs"
                                 onClick={() => setDecide({ id: r.resource_id, name: r.resource_name, host: r.system_host_name, status: r.status, quantity: r.quantity, cost: r.cost })}>
@@ -129,10 +134,10 @@ export default function RequestsPage() {
                               <button className="btn-ghost !p-1.5 text-red-500" title="Delete" aria-label="Delete" onClick={() => setDeleteTarget(r)}><Trash2 className="w-3.5 h-3.5" /></button>
                             )}
                           </div>
-                        </li>
+                        </div>
                       );
                     })}
-                  </ul>
+                  </div>
                   <Pager page={data.page} totalPages={data.total_pages} count={data.count} onPage={(p) => set({ page: String(p) })} />
                 </>
               )}

@@ -1,4 +1,5 @@
 import { Suspense, lazy, useState } from 'react';
+import { BarChart3 } from 'lucide-react';
 import PageHeader from '@/components/common/PageHeader';
 import { useAbilities } from '@/lib/access';
 import { cn } from '@/lib/utils';
@@ -27,6 +28,7 @@ export default function ReportsPage() {
   return (
     <div className="space-y-5 animate-fade-in">
       <PageHeader
+        icon={BarChart3} tone="brand"
         title={isAdmin ? 'Reports' : 'My reports'}
         description={isAdmin
           ? 'Trends, replacement cost, budget and staff activity, with PDF and CSV exports.'

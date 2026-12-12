@@ -496,6 +496,71 @@ def _scoped_breadcrumb(scope, item_id):
     return [{'id': c.id, 'name': c.name, 'item_type': c.item_type} for c in crumbs]
 
 
+def _health(st):
+    """good / warn / bad / empty, by what someone would do about it."""
+    if not st['devices']:
+        return 'empty'
+    down = st['offline'] + st['broken']
+    if st['critical'] or down >= max(1, round(st['devices'] * 0.25)):
+        return 'bad'
+    if st['faults'] or st['requests'] or down:
+        return 'warn'
+    return 'good'
+
+
+def _container_stats(containers):
+    """Device health rolled up per room / floor / building, for drawing each level.
+
+    A fixed handful of queries regardless of size: labs, systems, telemetry
+    state, faults and requests, all grouped by lab and summed upwards.
+    """
+    ids = [c.id for c in containers]
+    if not ids:
+        return {}
+    labs = list(
+        Lab.objects.filter(
+            Q(layout_item_id__in=ids) | Q(layout_item__parent_id__in=ids) | Q(layout_item__parent__parent_id__in=ids)
+        ).values('id', 'lab_name', 'layout_item_id', 'layout_item__parent_id', 'layout_item__parent__parent_id')
+    )
+    lab_ids = [lab['id'] for lab in labs]
+    per_lab = {i: {'devices': 0, 'online': 0, 'offline': 0, 'broken': 0, 'faults': 0, 'critical': 0, 'requests': 0} for i in lab_ids}
+    systems = list(System.objects.filter(lab_id__in=lab_ids).values('lab_id', 'host_name', 'status'))
+    keys = {(s['host_name'] or '').strip().lower() for s in systems if s['host_name']}
+    states = dict(SystemCurrent.objects.filter(hostname_key__in=keys).values_list('hostname_key', 'health_state'))
+    for s in systems:
+        st = per_lab[s['lab_id']]
+        st['devices'] += 1
+        if s['status'] == 'non-functional':
+            st['broken'] += 1
+        state = states.get((s['host_name'] or '').strip().lower())
+        if state == SystemCurrent.STATE_ONLINE:
+            st['online'] += 1
+        elif state:
+            st['offline'] += 1
+    for row in (FaultReport.objects.filter(system_name__lab_id__in=lab_ids, status__in=OPEN_FAULT_STATUSES)
+                .values('system_name__lab_id').annotate(n=Count('fault_id'), c=Count('fault_id', filter=Q(risk_factor__gte=4)))):
+        per_lab[row['system_name__lab_id']].update(faults=row['n'], critical=row['c'])
+    for row in (ResourceRequest.objects.filter(system_name__lab_id__in=lab_ids, status='Pending')
+                .values('system_name__lab_id').annotate(n=Count('resource_id'))):
+        per_lab[row['system_name__lab_id']]['requests'] = row['n']
+
+    idset = set(ids)
+    out = {i: {'devices': 0, 'online': 0, 'offline': 0, 'broken': 0, 'faults': 0, 'critical': 0, 'requests': 0, 'rooms': []} for i in ids}
+    for lab in labs:
+        st = per_lab[lab['id']]
+        for owner in (lab['layout_item_id'], lab['layout_item__parent_id'], lab['layout_item__parent__parent_id']):
+            if owner in idset:
+                agg = out[owner]
+                for k in ('devices', 'online', 'offline', 'broken', 'faults', 'critical', 'requests'):
+                    agg[k] += st[k]
+                if owner != lab['layout_item_id']:
+                    agg['rooms'].append({'id': lab['layout_item_id'], 'name': lab['lab_name'], 'devices': st['devices'], 'health': _health(st)})
+    for agg in out.values():
+        agg['health'] = _health(agg)
+        agg['rooms'].sort(key=lambda r: r['name'])
+    return out
+
+
 class LayoutViewView(ScopedAPIView):
     """Everything the layout page needs for one level, in one request.
 
@@ -523,6 +588,7 @@ class LayoutViewView(ScopedAPIView):
             .order_by('item_type', 'name')
         )
         ctx = _layout_context(scope, [c.id for c in children])
+        stats = _container_stats([c for c in children if c.item_type not in SYSTEM_TYPES])
         hubs = {'network_switch', 'router'}
         rows = []
         for c in children:
@@ -544,6 +610,7 @@ class LayoutViewView(ScopedAPIView):
                 })
             else:
                 row['child_count'] = c.child_count
+                row['stats'] = stats.get(c.id)
                 lab = getattr(c, 'lab', None) if c.item_type == 'room' else None
                 if lab:
                     row['lab_id'] = lab.id

@@ -41,6 +41,8 @@ function EditOwnFault({ fault, onClose }: { fault: FaultReport | null; onClose: 
   );
 }
 
+const COLS = 'md:grid-cols-[52px_minmax(0,1fr)_130px_170px_112px]';
+
 export default function FaultsPage() {
   const { isAdmin, isAssistant, isIncharge, canReport, canHandleFaults } = useAbilities();
   const qc = useQueryClient();
@@ -71,10 +73,10 @@ export default function FaultsPage() {
 
   return (
     <div className="space-y-4 animate-fade-in">
-      <PageHeader title={title} description={description}
+      <PageHeader title={title} description={description} icon={AlertTriangle} tone="red"
         actions={canReport ? <button className="btn-danger" onClick={() => setReportOpen(true)}><Plus className="w-4 h-4" /> Report fault</button> : undefined} />
 
-      <div className="card p-3 flex flex-wrap gap-2 items-center">
+      <div className="card p-3 flex flex-wrap gap-2 items-center mb-4">
         <SearchBox value={get('search')} onChange={(v) => set({ search: v })} placeholder="Search machine, lab, type, text" />
         <select className="input !w-auto" value={get('status')} onChange={(e) => set({ status: e.target.value })} aria-label="Status">
           <option value="open">Open</option>
@@ -95,15 +97,16 @@ export default function FaultsPage() {
             : !data?.results.length ? <EmptyState icon={<AlertTriangle className="w-7 h-7" />} title="No faults match" description="Try another status or time range." />
               : (
                 <>
-                  <ul className="divide-y divide-slate-100 dark:divide-slate-700/50">
+                  <div className={cn('tbl-head', COLS)}><span>Risk</span><span>Machine & problem</span><span>Status</span><span>{isIncharge ? 'Reported' : 'Reported by'}</span><span className="text-right">Actions</span></div>
+                  <div>
                     {data.results.map((f) => {
                       const ageDays = Math.floor((dataUpdatedAt - new Date(f.reported_at).getTime()) / 864e5);
                       const open = ['unaddressed', 'in-progress', 'scheduled'].includes(f.status);
                       return (
-                        <li key={f.fault_id} id={`row-${f.fault_id}`}
-                          className={cn('px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1.5', highlight === f.fault_id && 'bg-amber-50 dark:bg-amber-900/20 animate-highlight-pulse')}>
+                        <div key={f.fault_id} id={`row-${f.fault_id}`}
+                          className={cn('tbl-row', COLS, highlight === f.fault_id && 'bg-amber-50 dark:bg-amber-900/20 animate-highlight-pulse')}>
                           <RiskBadge risk={f.risk_factor} />
-                          <div className="min-w-0 flex-1 basis-60">
+                          <div className="min-w-0 flex-1 basis-60 md:basis-auto">
                             <p className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
                               <MachineLink itemId={f.system_item_id}>{f.system_host_name}</MachineLink>
                               <span className="font-normal text-slate-500"> · {f.lab_name ?? 'No lab'} · {f.fault_type}</span>
@@ -115,12 +118,12 @@ export default function FaultsPage() {
                               </p>
                             )}
                           </div>
-                          <StatusBadge status={f.status} />
-                          <div className="text-xs text-slate-500 w-36">
+                          <span><StatusBadge status={f.status} /></span>
+                          <div className="text-xs text-slate-500 min-w-0">
                             {!isIncharge && <p className="truncate">by {f.reported_by_username}</p>}
                             <p className={cn(open && ageDays >= 7 && 'text-red-600 dark:text-red-400 font-semibold')}>{timeAgo(f.reported_at)}</p>
                           </div>
-                          <div className="flex items-center gap-1 ml-auto">
+                          <div className="flex items-center justify-end gap-1 ml-auto md:ml-0">
                             {canHandleFaults && (
                               <button className="btn-secondary !py-1 !px-2 text-xs"
                                 onClick={() => setStatusTarget({ id: f.fault_id, host: f.system_host_name, status: f.status, risk: f.risk_factor })}>Update</button>
@@ -132,10 +135,10 @@ export default function FaultsPage() {
                               <button className="btn-ghost !p-1.5 text-red-500" title="Delete" aria-label="Delete" onClick={() => setDeleteTarget(f)}><Trash2 className="w-3.5 h-3.5" /></button>
                             )}
                           </div>
-                        </li>
+                        </div>
                       );
                     })}
-                  </ul>
+                  </div>
                   <Pager page={data.page} totalPages={data.total_pages} count={data.count} onPage={(p) => set({ page: String(p) })} />
                 </>
               )}

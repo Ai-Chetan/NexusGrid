@@ -6,7 +6,7 @@ import Modal from '@/components/common/Modal';
 import { apiError, privilegesApi, usersApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { LayoutAssignment, LayoutTreeNode, User } from '@/types';
-import { CHILD_TYPE, DEVICE_TYPES, TYPE_LABEL, iconFor } from './itemMeta';
+import { CHILD_TYPE, DEVICE_TYPES, TYPE_LABEL, iconFor, tileSize } from './itemMeta';
 
 // ─── Add one item ─────────────────────────────────────────────────────────────
 
@@ -243,7 +243,8 @@ export function QuickBuildModal({ open, onClose, levelType, canNest, onBuild }: 
     list.map((n, i) => {
       const row = parentType === 'room' ? Math.floor(i / perRow) : 0;
       const col = parentType === 'room' ? i % perRow : i;
-      const step = parentType === 'room' ? { x: 144, y: 96 } : { x: 192, y: 120 };
+      const t = tileSize(n.item_type);
+      const step = { x: t.stepX, y: t.stepY };
       return {
         name: n.name.trim(), item_type: n.item_type,
         position_x: col * step.x, position_y: row * step.y,
@@ -333,7 +334,7 @@ export function LabStaff({ labId, labName, assignments }: { labId: number; labNa
     const current = assignments.filter((a) => a.role_type === role);
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-slate-500 flex items-center gap-1 w-24"><Icon className="w-3.5 h-3.5" />{label}</span>
+        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5"><Icon className="w-3.5 h-3.5" />{label}</span>
         {current.map((a) => (
           <span key={a.id} className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 text-xs">
             {a.username}{a.end_date && <span className="text-slate-400"> · until {a.end_date}</span>}
@@ -347,7 +348,7 @@ export function LabStaff({ labId, labName, assignments }: { labId: number; labNa
     );
   };
   return (
-    <div className="card p-3 space-y-1.5">
+    <div className="flex flex-wrap items-center gap-x-10 gap-y-2">
       {slot('incharge', 'Incharge', UserCog)}
       {slot('assistant', 'Assistant', Wrench)}
       {assigning && <AssignModal labId={labId} labName={labName} role={assigning} onClose={() => setAssigning(null)} onDone={refresh} />}

@@ -92,6 +92,22 @@ export interface LayoutChild {
   // containers
   child_count?: number;
   lab_id?: number;
+  stats?: ContainerStats | null;
+}
+
+export type Health = 'good' | 'warn' | 'bad' | 'empty';
+
+/** Device health rolled up under a room / floor / building. */
+export interface ContainerStats {
+  devices: number;
+  online: number;
+  offline: number;
+  broken: number;
+  faults: number;
+  critical: number;
+  requests: number;
+  health: Health;
+  rooms: { id: number; name: string; devices: number; health: Health }[];
 }
 
 export interface LayoutAssignment {

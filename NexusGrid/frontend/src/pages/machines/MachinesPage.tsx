@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Activity, RefreshCw, Search } from 'lucide-react';
+import { Activity, Monitor, RefreshCw, Search } from 'lucide-react';
+import { Meter } from '@/components/common/viz';
 import { monitoringApi } from '@/lib/api';
 import { cn, timeAgo } from '@/lib/utils';
 import PageHeader from '@/components/common/PageHeader';
@@ -11,14 +12,6 @@ import { useAbilities } from '@/lib/access';
 import type { MachineRow } from '@/types';
 
 const HIGH = 85;
-
-function Pill({ label, value }: { label: string; value: number | null }) {
-  const tone = value == null ? 'text-slate-400 bg-slate-100 dark:bg-slate-800'
-    : value > HIGH ? 'text-red-700 bg-red-100 dark:bg-red-900/40 dark:text-red-300'
-      : value > 60 ? 'text-amber-700 bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300'
-        : 'text-emerald-700 bg-emerald-50 dark:bg-emerald-900/30 dark:text-emerald-300';
-  return <span className={cn('inline-flex gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium tabular-nums', tone)}><span className="opacity-60">{label}</span>{value == null ? '—' : `${value.toFixed(0)}%`}</span>;
-}
 
 const STATE_DOT: Record<string, string> = { online: 'bg-emerald-500', offline: 'bg-red-500', unknown: 'bg-slate-400' };
 
@@ -48,6 +41,7 @@ export default function MachinesPage() {
   return (
     <div className="space-y-4 animate-fade-in">
       <PageHeader
+        icon={Activity} tone="emerald"
         title="Machines"
         description={isAdmin ? 'Every machine running the monitoring agent.' : 'Machines in your labs running the monitoring agent.'}
         actions={<button className="btn-ghost" onClick={() => refetch()} aria-label="Refresh"><RefreshCw className={cn('w-4 h-4', isFetching && 'animate-spin')} /></button>}
@@ -77,26 +71,39 @@ export default function MachinesPage() {
             : !machines.length ? <EmptyState icon={<Activity className="w-7 h-7" />} title="No machines are reporting" description="Install the monitoring agent on lab computers." />
               : !shown.length ? <EmptyState icon={<Search className="w-7 h-7" />} title="Nothing matches" />
                 : (
-                  <ul className="divide-y divide-slate-100 dark:divide-slate-700/50">
+                  <div>
+                    <div className="tbl-head md:grid-cols-[minmax(0,1fr)_minmax(280px,420px)_230px]"><span>Machine</span><span>Usage</span><span className="text-right">Status</span></div>
                     {shown.map((m) => {
                       const row = (
-                        <div className="px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
-                          <span className={cn('w-2.5 h-2.5 rounded-full shrink-0', STATE_DOT[m.state] ?? STATE_DOT.unknown)} title={m.state} />
-                          <div className="min-w-0 flex-1 basis-40">
-                            <p className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">{m.hostname}</p>
-                            <p className="text-xs text-slate-500 truncate">{m.lab_name ?? 'Not placed in a lab'}{m.ip_address ? ` · ${m.ip_address}` : ''}</p>
+                        <div className="tbl-row md:grid-cols-[minmax(0,1fr)_minmax(280px,420px)_230px]">
+                          <div className="flex items-center gap-3 min-w-0 flex-1 basis-56 md:basis-auto">
+                            <span className={cn('relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0', m.state === 'online' ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600' : 'bg-red-50 dark:bg-red-950/40 text-red-500')}>
+                              <Monitor className="w-4.5 h-4.5" />
+                              <span className={cn('absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-900', STATE_DOT[m.state] ?? STATE_DOT.unknown)} />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{m.hostname}</p>
+                              <p className="text-xs text-slate-500 truncate">{m.lab_name ?? 'Not placed in a lab'}{m.ip_address ? ` · ${m.ip_address}` : ''}</p>
+                            </div>
                           </div>
                           {m.state === 'online' ? (
-                            <span className="flex gap-1"><Pill label="CPU" value={m.cpu} /><Pill label="RAM" value={m.ram} /><Pill label="Disk" value={m.disk} />{m.gpu != null && <Pill label="GPU" value={m.gpu} />}</span>
+                            <div className="grid grid-cols-3 gap-3 w-full md:w-auto">
+                              <Meter label="CPU" value={m.cpu} /><Meter label="RAM" value={m.ram} /><Meter label="Disk" value={m.disk} />
+                            </div>
                           ) : (
-                            <span className="text-xs text-red-600 dark:text-red-400">last seen {m.last_seen ? timeAgo(m.last_seen) : 'never'}</span>
+                            <p className="text-xs text-slate-500">Last seen <span className="font-semibold text-red-600 dark:text-red-400">{m.last_seen ? timeAgo(m.last_seen) : 'never'}</span></p>
                           )}
-                          {m.system_status === 'non-functional' && <span className="badge bg-red-50 text-red-700 border-red-200">Non-functional</span>}
+                          <div className="flex md:justify-end gap-1.5">
+                            {m.system_status === 'non-functional' && <span className="badge bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900">Non-functional</span>}
+                            <span className={cn('badge', m.state === 'online' ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700')}>
+                              {m.state === 'online' ? 'Online' : 'Not reporting'}
+                            </span>
+                          </div>
                         </div>
                       );
-                      return <li key={m.hostname}>{m.item_id ? <Link to={`/app/system/${m.item_id}`} className="block hover:bg-slate-50 dark:hover:bg-slate-800/40">{row}</Link> : row}</li>;
+                      return <div key={m.hostname}>{m.item_id ? <Link to={`/app/system/${m.item_id}`} className="block">{row}</Link> : row}</div>;
                     })}
-                  </ul>
+                  </div>
                 )}
       </div>
       {dataUpdatedAt > 0 && <p className="text-xs text-slate-400 text-center">Updated {timeAgo(new Date(dataUpdatedAt).toISOString())} · refreshes every 30 seconds</p>}
