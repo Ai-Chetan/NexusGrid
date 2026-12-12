@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -320,7 +320,7 @@ export default function LoginPage() {
     formState: { errors, isSubmitting },
   } = useForm<FormData>({ resolver: zodResolver(schema) });
 
-  if (user) return <Navigate to="/app/dashboard" replace />;
+  if (user) return <Navigate to="/app" replace />;
 
   const onSubmit = async (data: FormData) => {
     try {
@@ -328,7 +328,7 @@ export default function LoginPage() {
       toast.success('Welcome back!');
       const returnTo = sessionStorage.getItem('login_return_to');
       sessionStorage.removeItem('login_return_to');
-      navigate(returnTo && returnTo.startsWith('/app') ? returnTo : '/app/dashboard', { replace: true });
+      navigate(returnTo && returnTo.startsWith('/app') ? returnTo : '/app', { replace: true });
     } catch (err: any) {
       const msg = err?.response?.data?.detail ?? 'Login failed. Please check your credentials.';
       toast.error(msg);
@@ -455,22 +455,8 @@ export default function LoginPage() {
               </button>
             </form>
 
-            {/* Divider */}
-            <div className="flex items-center gap-3 my-6">
-              <div className="flex-1 h-px bg-slate-200" />
-              <span className="text-xs text-slate-400">or</span>
-              <div className="flex-1 h-px bg-slate-200" />
-            </div>
-
-            {/* Sign up link */}
-            <p className="text-center text-sm text-slate-600">
-              Don't have an account?{' '}
-              <Link
-                to="/signup"
-                className="text-brand-400 hover:text-brand-300 font-semibold transition-colors"
-              >
-                Create one free →
-              </Link>
+            <p className="mt-6 text-center text-sm text-slate-500">
+              Accounts are created by your administrator.
             </p>
           </div>
 

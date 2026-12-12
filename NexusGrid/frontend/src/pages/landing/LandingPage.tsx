@@ -46,7 +46,7 @@ const FEATURES: Feature[] = [
     icon: AlertTriangle,
     title: 'Fault Reporting & Tracking',
     description:
-      'Students and staff can log hardware, software, or network faults directly. Each report is assigned, tracked, and resolved with a full audit trail.',
+      'Lab staff can log hardware, software, or network faults directly. Each report is assigned, tracked, and resolved with a full audit trail.',
     color: 'text-amber-600',
     bg: 'from-amber-50 to-white',
     points: [
@@ -60,7 +60,7 @@ const FEATURES: Feature[] = [
     icon: Package,
     title: 'Resource Management',
     description:
-      'Manage lab equipment requests end-to-end. Students submit requests, staff approve or reject them, and inventory is updated automatically.',
+      'Manage lab equipment requests end-to-end. Lab staff raise requests, administrators approve or reject them, and costs are tracked automatically.',
     color: 'text-emerald-600',
     bg: 'from-emerald-50 to-white',
     points: [
@@ -88,11 +88,11 @@ const FEATURES: Feature[] = [
     icon: Users,
     title: 'Role-Based Access Control',
     description:
-      'Granular permissions for Administrators, Lab Incharges, Lab Assistants, and Students ensure everyone sees exactly what they need.',
+      'Permissions for Administrators, Lab Incharges and Lab Assistants ensure everyone sees exactly what they need, and only for their own labs.',
     color: 'text-rose-600',
     bg: 'from-rose-50 to-white',
     points: [
-      'Five built-in roles out of the box',
+      'Three built-in roles out of the box',
       'Scoped access per lab or system',
       'Audit log for sensitive actions',
       'JWT token authentication',
@@ -161,7 +161,7 @@ const ADVANTAGES: Advantage[] = [
     icon: Star,
     title: 'Built for Academia',
     description:
-      'Designed with real university lab workflows in mind—student requests, instructor oversight, admin governance.',
+      'Designed with real university lab workflows in mind—assistant workflows, incharge oversight, admin governance.',
   },
 ];
 
