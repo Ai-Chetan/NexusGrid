@@ -520,7 +520,8 @@ def _container_stats(containers):
     labs = list(
         Lab.objects.filter(
             Q(layout_item_id__in=ids) | Q(layout_item__parent_id__in=ids) | Q(layout_item__parent__parent_id__in=ids)
-        ).values('id', 'lab_name', 'layout_item_id', 'layout_item__parent_id', 'layout_item__parent__parent_id')
+        ).values('id', 'lab_name', 'layout_item_id', 'layout_item__parent_id', 'layout_item__parent__parent_id',
+                 'layout_item__parent__name', 'layout_item__position_x', 'layout_item__position_y')
     )
     lab_ids = [lab['id'] for lab in labs]
     per_lab = {i: {'devices': 0, 'online': 0, 'offline': 0, 'broken': 0, 'faults': 0, 'critical': 0, 'requests': 0} for i in lab_ids}
@@ -554,10 +555,16 @@ def _container_stats(containers):
                 for k in ('devices', 'online', 'offline', 'broken', 'faults', 'critical', 'requests'):
                     agg[k] += st[k]
                 if owner != lab['layout_item_id']:
-                    agg['rooms'].append({'id': lab['layout_item_id'], 'name': lab['lab_name'], 'devices': st['devices'], 'health': _health(st)})
+                    agg['rooms'].append({
+                        'id': lab['layout_item_id'], 'name': lab['lab_name'], 'health': _health(st),
+                        **{k: st[k] for k in ('devices', 'online', 'offline', 'broken', 'faults', 'requests')},
+                        # Where it was placed in Arrange, so drawings keep the same order.
+                        'x': lab['layout_item__position_x'] or 0, 'y': lab['layout_item__position_y'] or 0,
+                        'floor_id': lab['layout_item__parent_id'], 'floor_name': lab['layout_item__parent__name'],
+                    })
     for agg in out.values():
         agg['health'] = _health(agg)
-        agg['rooms'].sort(key=lambda r: r['name'])
+        agg['rooms'].sort(key=lambda r: (r['y'], r['x'], r['name']))
     return out
 
 

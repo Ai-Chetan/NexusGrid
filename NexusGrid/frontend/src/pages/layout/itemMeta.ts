@@ -67,3 +67,15 @@ export const tileSize = (t: string) => TILE[t] ?? TILE.device;
 export const STATE_HEX: Record<DeviceState, string> = {
   fault: '#dc2626', request: '#d97706', broken: '#991b1b', online: '#475569', on: '#64748b', off: '#cbd5e1', unknown: '#e2e8f0',
 };
+
+/**
+ * Order things the way they were placed in Arrange: row by row (top to
+ * bottom), left to right within a row. Items within ROW_BAND px vertically
+ * count as one row, so a slightly lower tile does not jump a row.
+ */
+const ROW_BAND = 72;
+export function byPlacement<T extends { x: number; y: number; name: string }>(a: T, b: T): number {
+  const ra = Math.round(a.y / ROW_BAND);
+  const rb = Math.round(b.y / ROW_BAND);
+  return ra - rb || a.x - b.x || a.name.localeCompare(b.name, undefined, { numeric: true });
+}

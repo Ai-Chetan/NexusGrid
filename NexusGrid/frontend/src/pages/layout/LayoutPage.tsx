@@ -21,7 +21,7 @@ import { useAuthStore } from '@/store/authStore';
 import EmptyState from '@/components/common/EmptyState';
 import ErrorState from '@/components/common/ErrorState';
 import type { LayoutChild, LayoutTreeNode, LayoutView } from '@/types';
-import { CONTAINER_TYPES, STATE_STYLE, TYPE_LABEL, deviceState, iconFor, snap, tileSize, type DeviceState } from './itemMeta';
+import { CONTAINER_TYPES, STATE_STYLE, TYPE_LABEL, byPlacement, deviceState, iconFor, snap, tileSize, type DeviceState } from './itemMeta';
 import BuildingSection from './BuildingSection';
 import FloorPlan from './FloorPlan';
 import Skyline from './Skyline';
@@ -509,7 +509,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
       ) : effectiveView === 'plan' ? (
         <PlanCanvas items={visible} edit={edit} selected={selected} showNetwork={showNetwork} onSelect={onSelect} onMove={onMove} onOpen={onOpen} fitKey={fitKey} level={levelType} />
       ) : (
-        <GridView items={[...visible].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))} edit={edit} selected={selected}
+        <GridView items={[...visible].sort(byPlacement)} edit={edit} selected={selected}
           onToggle={(itemId) => onSelect(itemId, true)} onOpen={onOpen} />
       )}
 

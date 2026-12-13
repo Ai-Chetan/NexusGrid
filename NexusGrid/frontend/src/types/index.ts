@@ -97,6 +97,23 @@ export interface LayoutChild {
 
 export type Health = 'good' | 'warn' | 'bad' | 'empty';
 
+/** A lab inside a floor / building, for drawing it there. x, y: its place in Arrange. */
+export interface RoomSummary {
+  id: number;
+  name: string;
+  health: Health;
+  devices: number;
+  online: number;
+  offline: number;
+  broken: number;
+  faults: number;
+  requests: number;
+  x: number;
+  y: number;
+  floor_id: number | null;
+  floor_name: string | null;
+}
+
 /** Device health rolled up under a room / floor / building. */
 export interface ContainerStats {
   devices: number;
@@ -107,7 +124,7 @@ export interface ContainerStats {
   critical: number;
   requests: number;
   health: Health;
-  rooms: { id: number; name: string; devices: number; health: Health }[];
+  rooms: RoomSummary[];
 }
 
 export interface LayoutAssignment {
