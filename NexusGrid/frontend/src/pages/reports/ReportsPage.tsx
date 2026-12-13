@@ -5,11 +5,12 @@ import { useAbilities } from '@/lib/access';
 import { cn } from '@/lib/utils';
 import MaintenanceSection from './MaintenanceSection';
 import OversightSection from './OversightSection';
+import PerformanceSection from './PerformanceSection';
 
 // The chart-heavy estate overview is admin-only; assistants never download it.
 const EstateSection = lazy(() => import('./EstateSection'));
 
-type Tab = 'estate' | 'maintenance' | 'oversight';
+type Tab = 'estate' | 'maintenance' | 'oversight' | 'performance';
 
 export default function ReportsPage() {
   const { isAdmin } = useAbilities();
@@ -18,10 +19,12 @@ export default function ReportsPage() {
       { id: 'estate', label: 'Estate trends' },
       { id: 'maintenance', label: 'Maintenance & cost' },
       { id: 'oversight', label: 'Staff & budget' },
+      { id: 'performance', label: 'Staff performance' },
     ]
     : [
       { id: 'maintenance', label: 'Maintenance summary' },
       { id: 'oversight', label: 'My task sheet' },
+      { id: 'performance', label: 'My performance' },
     ];
   const [tab, setTab] = useState<Tab>(tabs[0].id);
 
@@ -31,7 +34,7 @@ export default function ReportsPage() {
         icon={BarChart3} tone="brand"
         title={isAdmin ? 'Reports' : 'My reports'}
         description={isAdmin
-          ? 'Trends, replacement cost, budget and staff activity, with PDF and CSV exports.'
+          ? 'Trends, replacement cost, budget, staff activity and performance, with PDF and CSV exports.'
           : 'Your maintenance work and task sheet for the labs you look after.'}
       />
       <div className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800/60 rounded-xl w-fit max-w-full overflow-x-auto" role="tablist">
@@ -48,6 +51,7 @@ export default function ReportsPage() {
       )}
       {tab === 'maintenance' && <MaintenanceSection />}
       {tab === 'oversight' && <OversightSection />}
+      {tab === 'performance' && <PerformanceSection />}
     </div>
   );
 }

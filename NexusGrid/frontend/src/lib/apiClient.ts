@@ -2,7 +2,8 @@ import axios from 'axios';
 import { getCSRFToken } from '@/utils/csrf';
 import type {
   ContactRequest, FaultCreateRequest, FaultStatusUpdateRequest, HomePayload, Lab, LabAssignment,
-  LayoutItemCreateRequest, LayoutItemUpdateRequest, LayoutTreeNode, LayoutView, ListResponse, MeResponse,
+  LayoutItemCreateRequest, LayoutItemUpdateRequest, LayoutTreeNode, LayoutView, ListResponse, MaintenancePlan,
+  MaintenancePlanInput, MeResponse,
   ResourceCreateRequest, ResourceStatusUpdateRequest, SimpleSystem, UserUpdateRequest,
 } from '@/types';
 
@@ -56,6 +57,14 @@ export const authApi = {
 };
 
 // ─── Home & notifications ─────────────────────────────────────────────────────
+export const maintenanceApi = {
+  plans: () => apiClient.get<{ plans: MaintenancePlan[] }>('/maintenance/plans/').then((r) => r.data.plans),
+  create: (data: MaintenancePlanInput) => apiClient.post<MaintenancePlan>('/maintenance/plans/', data),
+  update: (id: number, data: Partial<MaintenancePlanInput>) => apiClient.patch<MaintenancePlan>(`/maintenance/plans/${id}/`, data),
+  remove: (id: number) => apiClient.delete(`/maintenance/plans/${id}/`),
+  complete: (id: number, notes: string) => apiClient.post<MaintenancePlan>(`/maintenance/plans/${id}/complete/`, { notes }),
+};
+
 export const homeApi = {
   get: () => apiClient.get<HomePayload>('/home/').then((r) => r.data),
 };
@@ -108,6 +117,8 @@ export const faultsApi = {
   create: (data: FaultCreateRequest) => apiClient.post('/faults/', data),
   update: (id: number, data: FaultStatusUpdateRequest) => apiClient.patch(`/faults/${id}/`, data),
   delete: (id: number) => apiClient.delete(`/faults/${id}/`),
+  rate: (id: number, data: { rating: number; comment?: string; is_complaint?: boolean }) =>
+    apiClient.put(`/faults/${id}/feedback/`, data),
 };
 
 export const resourcesApi = {
@@ -134,6 +145,7 @@ export const adminApi = {
   staffActivity: (params?: { start?: string; end?: string }) => apiClient.get('/admin/staff-activity/', { params }),
   taskSheet: (params: { user_id: number; start: string; end: string }) => apiClient.get('/admin/task-sheet/', { params }),
   budgetSummary: (params?: { start?: string; end?: string }) => apiClient.get('/admin/budget-summary/', { params }),
+  staffPerformance: (params?: { start?: string; end?: string }) => apiClient.get('/reports/staff-performance/', { params }),
 };
 
 // ─── Labs, monitoring ─────────────────────────────────────────────────────────

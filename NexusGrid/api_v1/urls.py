@@ -38,10 +38,16 @@ urlpatterns = [
     # Faults
     path('faults/', views.FaultListView.as_view(), name='api-faults-list'),
     path('faults/<int:pk>/', views.FaultDetailView.as_view(), name='api-fault-detail'),
+    path('faults/<int:pk>/feedback/', views.FaultFeedbackView.as_view(), name='api-fault-feedback'),
 
     # Resource requests
     path('resources/', views.ResourceListView.as_view(), name='api-resources-list'),
     path('resources/<int:pk>/', views.ResourceDetailView.as_view(), name='api-resource-detail'),
+
+    # Scheduled maintenance
+    path('maintenance/plans/', views.MaintenancePlanListView.as_view(), name='api-maintenance-plans'),
+    path('maintenance/plans/<int:pk>/', views.MaintenancePlanDetailView.as_view(), name='api-maintenance-plan-detail'),
+    path('maintenance/plans/<int:pk>/complete/', views.MaintenanceCompleteView.as_view(), name='api-maintenance-complete'),
 
     # Reports
     path('reports/', views.ReportsView.as_view(), name='api-reports'),
@@ -52,6 +58,7 @@ urlpatterns = [
 
     # Admin oversight & budgeting
     path('admin/staff-activity/', views.AdminStaffActivityView.as_view(), name='api-admin-staff-activity'),
+    path('reports/staff-performance/', views.StaffPerformanceView.as_view(), name='api-reports-staff-performance'),
     path('admin/task-sheet/', views.AdminTaskSheetView.as_view(), name='api-admin-task-sheet'),
     path('admin/budget-summary/', views.AdminBudgetSummaryView.as_view(), name='api-admin-budget-summary'),
 

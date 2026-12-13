@@ -12,6 +12,7 @@ const LayoutPage = lazy(() => import('@/pages/layout/LayoutPage'));
 const SystemDetailPage = lazy(() => import('@/pages/system/SystemDetailPage'));
 const FaultsPage = lazy(() => import('@/pages/faults/FaultsPage'));
 const RequestsPage = lazy(() => import('@/pages/requests/RequestsPage'));
+const MaintenancePage = lazy(() => import('@/pages/maintenance/MaintenancePage'));
 const MachinesPage = lazy(() => import('@/pages/machines/MachinesPage'));
 const ReportsPage = lazy(() => import('@/pages/reports/ReportsPage'));
 const PeoplePage = lazy(() => import('@/pages/people/PeoplePage'));
@@ -71,6 +72,7 @@ export default function App() {
             <Route path="system/:itemId" element={<Allow page="machine"><SystemDetailPage /></Allow>} />
             <Route path="faults" element={<Allow page="faults"><FaultsPage /></Allow>} />
             <Route path="requests" element={<Allow page="requests"><RequestsPage /></Allow>} />
+            <Route path="maintenance" element={<Allow page="maintenance"><MaintenancePage /></Allow>} />
             <Route path="machines" element={<Allow page="machines"><MachinesPage /></Allow>} />
             <Route path="reports" element={<Allow page="reports"><ReportsPage /></Allow>} />
             <Route path="people" element={<Allow page="people"><PeoplePage /></Allow>} />

@@ -1,5 +1,5 @@
 import {
-  Activity, AlertTriangle, BarChart3, Home, ListChecks, Map, Package, Settings, Users,
+  Activity, AlertTriangle, BarChart3, CalendarCheck, Home, ListChecks, Map, Package, Settings, Users,
 } from 'lucide-react';
 import type { Role } from '@/types';
 
@@ -18,6 +18,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: '/app/layout', label: 'Layout', icon: Map },
     { to: '/app/faults', label: 'Faults', icon: AlertTriangle },
     { to: '/app/requests', label: 'Requests', icon: Package },
+    { to: '/app/maintenance', label: 'Maintenance', icon: CalendarCheck },
     { to: '/app/machines', label: 'Machines', icon: Activity },
     { to: '/app/reports', label: 'Reports', icon: BarChart3 },
     { to: '/app/people', label: 'People & access', icon: Users },
@@ -28,6 +29,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: '/app/layout', label: 'My labs', icon: Map },
     { to: '/app/faults', label: 'Faults', icon: AlertTriangle },
     { to: '/app/requests', label: 'Requests', icon: Package },
+    { to: '/app/maintenance', label: 'Maintenance checks', icon: CalendarCheck },
     { to: '/app/machines', label: 'Machines', icon: Activity },
     { to: '/app/reports', label: 'My reports', icon: BarChart3 },
   ],
@@ -36,6 +38,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: '/app/layout', label: 'Layout', icon: Map },
     { to: '/app/faults', label: 'My faults', icon: AlertTriangle },
     { to: '/app/requests', label: 'My requests', icon: Package },
+    { to: '/app/maintenance', label: 'Maintenance', icon: CalendarCheck },
   ],
   'No Roles': [],
 };
@@ -46,6 +49,7 @@ export const PAGE_TITLES: [RegExp, string][] = [
   [/^\/app\/system\//, 'Machine'],
   [/^\/app\/faults/, 'Faults'],
   [/^\/app\/requests/, 'Requests'],
+  [/^\/app\/maintenance/, 'Maintenance'],
   [/^\/app\/machines/, 'Machines'],
   [/^\/app\/reports/, 'Reports'],
   [/^\/app\/people/, 'People & access'],

@@ -8,7 +8,7 @@ import { useAuthStore } from '@/store/authStore';
 export const WORKING_ROLES: Role[] = ['Administrator', 'Lab Incharge', 'Lab Assistant'];
 
 export type PageKey =
-  | 'home' | 'layout' | 'machine' | 'faults' | 'requests' | 'machines' | 'reports' | 'people' | 'settings' | 'profile';
+  | 'home' | 'layout' | 'machine' | 'faults' | 'requests' | 'maintenance' | 'machines' | 'reports' | 'people' | 'settings' | 'profile';
 
 export const PAGE_ROLES: Record<PageKey, Role[]> = {
   home: WORKING_ROLES,
@@ -16,6 +16,7 @@ export const PAGE_ROLES: Record<PageKey, Role[]> = {
   machine: WORKING_ROLES,
   faults: WORKING_ROLES,
   requests: WORKING_ROLES,
+  maintenance: WORKING_ROLES,
   machines: ['Administrator', 'Lab Assistant'],
   reports: ['Administrator', 'Lab Assistant'],
   people: ['Administrator'],

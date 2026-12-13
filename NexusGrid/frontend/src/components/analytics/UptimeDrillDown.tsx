@@ -1,394 +1,360 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts';
+import { BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts';
+import { ChevronLeft, ChevronRight, FileDown, Loader2 } from 'lucide-react';
 import { layoutApi } from '../../lib/apiClient';
-import { ChevronRight, ArrowLeft, Loader2, Monitor, FileDown } from 'lucide-react';
+import { cn } from '../../lib/utils';
 import type { PdfReportOptions } from '../../lib/pdfReport';
-import type { 
-  AnalyticsYearlyResponse, 
-  AnalyticsMonthlyResponse, 
-  AnalyticsDailyResponse, 
-  AnalyticsIntradayResponse 
-} from '../../types';
+import type { AnalyticsMonthlyResponse, AnalyticsDailyResponse, AnalyticsIntradayResponse } from '../../types';
 
 interface Props {
   itemId: number;
   hostname: string;
 }
 
-type Level = 'yearly' | 'monthly' | 'daily' | 'intraday';
+type View = 'day' | 'month' | 'year';
+
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const BAR = '#6366f1';          // indigo-500: the one series colour
+const BAR_FADED = '#c7d2fe';    // indigo-200: days in the future / not selected
+const AXIS = { fill: '#64748b', fontSize: 12 };
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const isoDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseDate = (s: string) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+
+function formatHrs(val: number) {
+  const hrs = Math.floor(val);
+  const mins = Math.round((val - hrs) * 60);
+  if (hrs === 0 && mins === 0) return '0m';
+  if (hrs > 0 && mins > 0) return `${hrs}h ${mins}m`;
+  if (hrs > 0) return `${hrs}h`;
+  return `${mins}m`;
+}
+
+const clock = (sec: number) => new Date(sec * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+function Spinner() {
+  return <div className="flex justify-center items-center h-[320px]"><Loader2 className="w-7 h-7 animate-spin text-indigo-500" /></div>;
+}
+
+function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2.5 min-w-0">
+      <p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p>
+      <p className="text-lg font-semibold text-slate-800 dark:text-slate-100 tabular-nums truncate">{value}</p>
+      {hint && <p className="text-xs text-slate-500 truncate">{hint}</p>}
+    </div>
+  );
+}
+
+function ChartTip({ active, payload, title, lines }: {
+  active?: boolean; payload?: { payload: Record<string, unknown> }[];
+  title: (p: Record<string, unknown>) => string; lines: (p: Record<string, unknown>) => string[];
+}) {
+  if (!active || !payload?.length || payload[0].payload.future) return null;
+  const p = payload[0].payload;
+  return (
+    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg px-3 py-2 text-xs">
+      <p className="font-semibold text-slate-800 dark:text-slate-100">{title(p)}</p>
+      {lines(p).map((l) => <p key={l} className="text-slate-600 dark:text-slate-400">{l}</p>)}
+    </div>
+  );
+}
 
 export function UptimeDrillDown({ itemId, hostname }: Props) {
-  const [level, setLevel] = useState<Level>('yearly');
-  
-  // Drill-down state
-  const [selectedYear, setSelectedYear] = useState<number | null>(null);
-  const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const now = new Date();
+  const today = isoDate(now);
+  const [view, setView] = useState<View>('month');
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [date, setDate] = useState(today);
+  const enabled = Number.isFinite(itemId);
 
-  // 1. Yearly Query
-  const { data: yearlyData, isLoading: yearLoading } = useQuery<AnalyticsYearlyResponse>({
-    queryKey: ['analytics-yearly', itemId],
-    queryFn: () => layoutApi.getAnalyticsYearly(itemId).then((r) => r.data as AnalyticsYearlyResponse),
-    enabled: level === 'yearly' && Number.isFinite(itemId),
+  const monthQ = useQuery<AnalyticsDailyResponse>({
+    queryKey: ['analytics-daily', itemId, year, month],
+    queryFn: () => layoutApi.getAnalyticsDaily(itemId, year, month).then((r) => r.data as AnalyticsDailyResponse),
+    enabled: enabled && view === 'month',
+  });
+  const yearQ = useQuery<AnalyticsMonthlyResponse>({
+    queryKey: ['analytics-monthly', itemId, year],
+    queryFn: () => layoutApi.getAnalyticsMonthly(itemId, year).then((r) => r.data as AnalyticsMonthlyResponse),
+    enabled: enabled && view === 'year',
+  });
+  const dayQ = useQuery<AnalyticsIntradayResponse>({
+    queryKey: ['analytics-intraday', itemId, date],
+    queryFn: () => layoutApi.getAnalyticsIntraday(itemId, date).then((r) => r.data as AnalyticsIntradayResponse),
+    enabled: enabled && view === 'day',
   });
 
-  // 2. Monthly Query
-  const { data: monthlyData, isLoading: monthLoading } = useQuery<AnalyticsMonthlyResponse>({
-    queryKey: ['analytics-monthly', itemId, selectedYear],
-    queryFn: () => layoutApi.getAnalyticsMonthly(itemId, selectedYear!).then((r) => r.data as AnalyticsMonthlyResponse),
-    enabled: level === 'monthly' && selectedYear !== null,
-  });
+  // ── Navigation ────────────────────────────────────────────────────────────
+  const thisMonth = now.getFullYear() * 12 + now.getMonth();
+  const atEnd = view === 'year' ? year >= now.getFullYear()
+    : view === 'month' ? year * 12 + month - 1 >= thisMonth
+      : date >= today;
 
-  // 3. Daily Query
-  const { data: dailyData, isLoading: dayLoading } = useQuery<AnalyticsDailyResponse>({
-    queryKey: ['analytics-daily', itemId, selectedYear, selectedMonth],
-    queryFn: () => layoutApi.getAnalyticsDaily(itemId, selectedYear!, selectedMonth!).then((r) => r.data as AnalyticsDailyResponse),
-    enabled: level === 'daily' && selectedYear !== null && selectedMonth !== null,
-  });
-
-  // 4. Intraday Query
-  const { data: intradayData, isLoading: intradayLoading } = useQuery<AnalyticsIntradayResponse>({
-    queryKey: ['analytics-intraday', itemId, selectedDate],
-    queryFn: () => layoutApi.getAnalyticsIntraday(itemId, selectedDate!).then((r) => r.data as AnalyticsIntradayResponse),
-    enabled: level === 'intraday' && selectedDate !== null,
-  });
-
-  // Handlers
-  const handleYearClick = (data: any) => {
-    if (data && data.activePayload) {
-      const year = data.activePayload[0].payload.year;
-      setSelectedYear(year);
-      setLevel('monthly');
+  const step = (dir: -1 | 1) => {
+    if (view === 'year') setYear((y) => y + dir);
+    else if (view === 'month') {
+      const d = new Date(year, month - 1 + dir, 1);
+      setYear(d.getFullYear()); setMonth(d.getMonth() + 1);
+    } else {
+      const d = parseDate(date); d.setDate(d.getDate() + dir);
+      setDate(isoDate(d));
     }
   };
-
-  const handleMonthClick = (data: any) => {
-    if (data && data.activePayload) {
-      const month = data.activePayload[0].payload.month;
-      setSelectedMonth(month);
-      setLevel('daily');
+  const jumpToNow = () => { setYear(now.getFullYear()); setMonth(now.getMonth() + 1); setDate(today); };
+  const openMonth = (m: number) => { setMonth(m); setView('month'); };
+  const openDay = (d: string) => { setDate(d); setView('day'); };
+  const switchView = (v: View) => {
+    // Keep the views in step: a day picked inside the shown month, or the month of the shown day.
+    if (v === 'day' && view !== 'day') {
+      const shown = monthQ.data?.days ?? [];
+      const dateHasData = shown.some((d) => d.date === date && d.active);
+      if (!date.startsWith(`${year}-${pad(month)}`) || (shown.length && !dateHasData)) {
+        const lastOn = [...(monthQ.data?.days ?? [])].reverse().find((d) => d.active && d.date <= today);
+        setDate(lastOn?.date ?? (year * 12 + month - 1 === thisMonth ? today : `${year}-${pad(month)}-01`));
+      }
     }
+    if (view === 'day' && v !== 'day') { const d = parseDate(date); setYear(d.getFullYear()); setMonth(d.getMonth() + 1); }
+    setView(v);
   };
 
-  const handleDayClick = (data: any) => {
-    if (data && data.activePayload) {
-      const date = data.activePayload[0].payload.date;
-      setSelectedDate(date);
-      setLevel('intraday');
-    }
-  };
+  const periodLabel = view === 'year' ? String(year)
+    : view === 'month' ? `${MONTHS_LONG[month - 1]} ${year}`
+      : parseDate(date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
+  const nowLabel = view === 'year' ? 'This year' : view === 'month' ? 'This month' : 'Today';
+  const isNow = view === 'year' ? year === now.getFullYear() : view === 'month' ? year * 12 + month - 1 === thisMonth : date === today;
 
-  const formatHrs = (val: number) => {
-    const hrs = Math.floor(val);
-    const mins = Math.round((val - hrs) * 60);
-    if (hrs === 0 && mins === 0) return '0m';
-    if (hrs > 0 && mins > 0) return `${hrs}h ${mins}m`;
-    if (hrs > 0) return `${hrs}h`;
-    return `${mins}m`;
-  };
+  // ── Month view data ───────────────────────────────────────────────────────
+  const days = (monthQ.data?.days ?? []).map((d) => ({ ...d, future: d.date > today }));
+  const activeDays = days.filter((d) => d.active);
+  const monthTotal = activeDays.reduce((s, d) => s + d.total_hours, 0);
+  const monthAvg = activeDays.length ? monthTotal / activeDays.length : 0;
+  const bestDay = activeDays.reduce<(typeof days)[number] | null>((b, d) => (!b || d.total_hours > b.total_hours ? d : b), null);
+
+  // ── Year view data ────────────────────────────────────────────────────────
+  const months = (yearQ.data?.months ?? []).map((m) => ({
+    ...m, short: MONTHS_SHORT[m.month - 1], future: year * 12 + m.month - 1 > thisMonth,
+  }));
+  const yearActive = months.reduce((s, m) => s + m.active_days, 0);
+  const yearTotal = months.reduce((s, m) => s + m.total_hours, 0);
+  const bestMonth = months.reduce<(typeof months)[number] | null>((b, m) => (m.active_days && (!b || m.avg_daily_hours > b.avg_daily_hours) ? m : b), null);
+
+  // ── Day view data ─────────────────────────────────────────────────────────
+  const blocks = dayQ.data?.timeline ?? [];
+  const dayStart = parseDate(date).getTime();
+  const dayMs = 864e5;
+  const dayOnline = blocks.reduce((s, b) => s + (b.end - b.start), 0) / 3600;
 
   const handleExportPdf = () => {
     const opts: PdfReportOptions = {
-      title: 'Uptime Analytics Report',
+      title: 'Uptime Report',
       subtitle: `System: ${hostname}`,
-      meta: [
-        `Report Level: ${level.charAt(0).toUpperCase() + level.slice(1)}`,
-      ],
-      fileName: `uptime-analytics-${hostname}-${level}.pdf`,
+      meta: [`Period: ${periodLabel}`],
+      fileName: `uptime-${hostname}-${view === 'day' ? date : view === 'month' ? `${year}-${pad(month)}` : year}.pdf`,
       tables: [],
     };
-
-    if (level === 'yearly' && yearlyData?.years) {
+    if (view === 'year') {
       opts.tables.push({
-        title: 'Yearly Uptime Summary',
+        title: `Monthly uptime, ${year}`,
         columns: [
-          { header: 'Year', key: 'year' },
-          { header: 'Avg Daily Uptime', key: 'avg_daily_hours', align: 'right' },
+          { header: 'Month', key: 'month' },
+          { header: 'Days on', key: 'days', align: 'right' },
+          { header: 'Avg per day on', key: 'avg', align: 'right' },
+          { header: 'Total', key: 'total', align: 'right' },
         ],
-        rows: yearlyData.years.map(y => ({
-          year: y.year,
-          avg_daily_hours: formatHrs(y.avg_daily_hours),
-        })),
+        rows: months.map((m) => ({ month: MONTHS_LONG[m.month - 1], days: m.active_days, avg: formatHrs(m.avg_daily_hours), total: formatHrs(m.total_hours) })),
       });
-    } else if (level === 'monthly' && monthlyData?.months) {
-      if (selectedYear) opts.meta?.push(`Year: ${selectedYear}`);
+    } else if (view === 'month') {
       opts.tables.push({
-        title: `Monthly Uptime Summary (${selectedYear})`,
+        title: `Daily uptime, ${MONTHS_LONG[month - 1]} ${year}`,
         columns: [
-          { header: 'Month', key: 'month_label' },
-          { header: 'Avg Daily Uptime', key: 'avg_daily_hours', align: 'right' },
+          { header: 'Date', key: 'date' },
+          { header: 'Uptime', key: 'hours', align: 'right' },
+          { header: 'Boot sessions', key: 'boots', align: 'right' },
         ],
-        rows: monthlyData.months.map(m => ({
-          month_label: m.month_label,
-          avg_daily_hours: formatHrs(m.avg_daily_hours),
-        })),
+        rows: days.filter((d) => !d.future).map((d) => ({ date: d.date, hours: d.active ? formatHrs(d.total_hours) : 'No data', boots: d.boot_sessions })),
       });
-    } else if (level === 'daily' && dailyData?.days) {
-      const monthName = new Date(selectedYear!, selectedMonth! - 1, 1).toLocaleString('default', { month: 'long' });
-      if (selectedYear && selectedMonth) opts.meta?.push(`Period: ${monthName} ${selectedYear}`);
+    } else {
       opts.tables.push({
-        title: `Daily Uptime Summary (${monthName} ${selectedYear})`,
+        title: `Sessions on ${date}`,
         columns: [
-          { header: 'Day', key: 'day' },
-          { header: 'Total Uptime', key: 'total_hours', align: 'right' },
-          { header: 'Boot Sessions', key: 'boot_sessions', align: 'right' },
-        ],
-        rows: dailyData.days.map(d => ({
-          day: d.day,
-          total_hours: formatHrs(d.total_hours),
-          boot_sessions: d.boot_sessions,
-        })),
-      });
-    } else if (level === 'intraday' && intradayData?.timeline) {
-      if (selectedDate) opts.meta?.push(`Date: ${selectedDate}`);
-      opts.tables.push({
-        title: `Intraday Activity (${selectedDate})`,
-        columns: [
-          { header: 'Session Start', key: 'start' },
-          { header: 'Session End', key: 'end' },
+          { header: 'From', key: 'start' },
+          { header: 'To', key: 'end' },
           { header: 'Duration', key: 'duration', align: 'right' },
-          { header: 'Boot Time', key: 'boot_time' },
+          { header: 'Booted at', key: 'boot' },
         ],
-        rows: intradayData.timeline.map(t => {
-          const durationHrs = (t.end - t.start) / 3600;
-          return {
-            start: new Date(t.start * 1000).toLocaleTimeString(),
-            end: new Date(t.end * 1000).toLocaleTimeString(),
-            duration: formatHrs(durationHrs),
-            boot_time: new Date(t.boot_time * 1000).toLocaleString(),
-          };
-        }),
+        rows: blocks.map((b) => ({
+          start: clock(b.start), end: clock(b.end), duration: formatHrs((b.end - b.start) / 3600),
+          boot: new Date(b.boot_time * 1000).toLocaleString(),
+        })),
       });
     }
-
     void import('../../lib/pdfReport').then((m) => m.generatePdfReport(opts));
   };
 
-  const renderBreadcrumbs = () => {
-    return (
-      <div className="flex items-center space-x-2 text-sm font-medium mb-6 text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800 pb-4">
-        <button 
-          onClick={() => setLevel('yearly')} 
-          className={`hover:text-indigo-600 transition-colors ${level === 'yearly' ? 'text-indigo-600 dark:text-indigo-400 font-bold' : ''}`}
-        >
-          All Years
-        </button>
-        
-        {selectedYear && (
-          <>
-            <ChevronRight className="w-4 h-4 opacity-50" />
-            <button 
-              onClick={() => { setLevel('monthly'); }}
-              className={`hover:text-indigo-600 transition-colors ${level === 'monthly' ? 'text-indigo-600 dark:text-indigo-400 font-bold' : ''}`}
-            >
-              {selectedYear}
-            </button>
-          </>
-        )}
-
-        {selectedMonth && selectedYear && (level === 'daily' || level === 'intraday') && (
-          <>
-            <ChevronRight className="w-4 h-4 opacity-50" />
-            <button 
-              onClick={() => { setLevel('daily'); }}
-              className={`hover:text-indigo-600 transition-colors ${level === 'daily' ? 'text-indigo-600 dark:text-indigo-400 font-bold' : ''}`}
-            >
-              {new Date(selectedYear, selectedMonth - 1, 1).toLocaleString('default', { month: 'long' })}
-            </button>
-          </>
-        )}
-
-        {selectedDate && level === 'intraday' && (
-          <>
-            <ChevronRight className="w-4 h-4 opacity-50" />
-            <span className="text-indigo-600 dark:text-indigo-400 font-bold">
-              {new Date(selectedDate).getDate()}
-            </span>
-          </>
-        )}
-      </div>
-    );
-  };
-
-  // Timeline rendering for intraday
-  const renderIntradayTimeline = () => {
-    if (intradayLoading) return <div className="flex justify-center p-12"><Loader2 className="w-8 h-8 animate-spin text-indigo-500" /></div>;
-    
-    const blocks = intradayData?.timeline || [];
-    if (blocks.length === 0) {
-      return <div className="text-center p-12 text-slate-500">No telemetry data recorded for {selectedDate}</div>;
-    }
-
-    const startOfDay = new Date(selectedDate + 'T00:00:00').getTime();
-    const endOfDay = new Date(selectedDate + 'T23:59:59').getTime();
-    const dayDuration = endOfDay - startOfDay;
-
-    return (
-      <div className="space-y-6">
-        <h4 className="text-lg font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-          <Monitor className="w-5 h-5 text-indigo-500" />
-          24-Hour Activity Timeline
-        </h4>
-        
-        <div className="relative w-full mt-4">
-          {/* Labels above the timeline (in document flow) */}
-          <div className="relative h-6 w-full pointer-events-none">
-            {[0, 6, 12, 18, 24].map((hr) => (
-              <span 
-                key={hr} 
-                className="absolute bottom-1 text-xs text-slate-500 font-medium -translate-x-1/2"
-                style={{ left: `${(hr / 24) * 100}%` }}
-              >
-                {hr === 0 ? '12 AM' : hr === 12 ? '12 PM' : hr > 12 ? `${hr-12} PM` : `${hr} AM`}
-              </span>
+  return (
+    <div className="space-y-4">
+      {/* Controls: one row above the chart */}
+      <div className="flex flex-wrap items-center gap-2 justify-between">
+        <div className="flex items-center gap-1">
+          <button className="btn-ghost !p-1.5" onClick={() => step(-1)} aria-label="Previous"><ChevronLeft className="w-4 h-4" /></button>
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 min-w-[10rem] text-center tabular-nums">{periodLabel}</p>
+          <button className="btn-ghost !p-1.5 disabled:opacity-30" onClick={() => step(1)} disabled={atEnd} aria-label="Next"><ChevronRight className="w-4 h-4" /></button>
+          {!isNow && <button className="btn-ghost !py-1 !px-2 text-xs" onClick={jumpToNow}>{nowLabel}</button>}
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 text-xs font-medium" role="tablist" aria-label="Range">
+            {(['day', 'month', 'year'] as View[]).map((v) => (
+              <button key={v} role="tab" aria-selected={view === v} onClick={() => switchView(v)}
+                className={cn('px-3 py-1 rounded-md capitalize transition-colors',
+                  view === v ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800')}>
+                {v}
+              </button>
             ))}
           </div>
+          <button className="btn-secondary !py-1 !px-2 text-xs" onClick={handleExportPdf}><FileDown className="w-3.5 h-3.5" /> PDF</button>
+        </div>
+      </div>
 
-          <div className="relative h-24 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
-            {/* Hour markers (grid lines) */}
-            <div className="absolute inset-0 w-full h-full pointer-events-none z-10">
-              {[0, 6, 12, 18, 24].map((hr) => (
-                <div 
-                  key={hr} 
-                  className="absolute top-0 bottom-0 border-l border-slate-300 dark:border-slate-600"
-                  style={{ left: `${(hr / 24) * 100}%` }}
-                />
-              ))}
-            </div>
-          
-          {/* Online Blocks */}
-          {blocks.map((b, i) => {
-            const leftPct = Math.max(0, ((b.start * 1000 - startOfDay) / dayDuration) * 100);
-            const widthPct = Math.min(100 - leftPct, (((b.end - b.start) * 1000) / dayDuration) * 100);
-            return (
-              <div
-                key={i}
-                className={`absolute top-0 bottom-0 bg-emerald-500 opacity-80 border-r border-emerald-600 hover:opacity-100 transition-opacity group cursor-pointer ${
-                  leftPct < 0.5 ? 'rounded-l-lg' : ''
-                } ${leftPct + widthPct > 99.5 ? 'rounded-r-lg' : ''}`}
-                style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-              >
-                <div className="hidden group-hover:block absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs px-2 py-1 rounded shadow-lg whitespace-nowrap z-50">
-                  {new Date(b.start * 1000).toLocaleTimeString()} - {new Date(b.end * 1000).toLocaleTimeString()}
-                  <br />
-                  <span className="text-slate-400">Boot: {new Date(b.boot_time * 1000).toLocaleString()}</span>
-                </div>
-              </div>
-            );
-          })}
+      {/* MONTH: one bar per day */}
+      {view === 'month' && (monthQ.isLoading ? <Spinner /> : (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <Stat label="Avg per day on" value={formatHrs(monthAvg)} />
+            <Stat label="Total uptime" value={formatHrs(monthTotal)} />
+            <Stat label="Days on" value={`${activeDays.length}`} hint={`of ${days.filter((d) => !d.future).length} so far`} />
+            <Stat label="Longest day" value={bestDay ? formatHrs(bestDay.total_hours) : '–'}
+              hint={bestDay ? parseDate(bestDay.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : undefined} />
           </div>
-        </div>
-        
-        <div className="flex gap-4 text-sm pt-4">
-          <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-emerald-500 rounded-full"></div> Online</div>
-          <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-slate-100 dark:bg-slate-800 rounded-full border border-slate-300"></div> Offline / No Data</div>
-        </div>
-      </div>
-    );
-  };
-
-  return (
-    <div className="flex flex-col h-full space-y-2">
-      
-      <div className="flex items-center justify-between">
-        <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-          {level !== 'yearly' && (
-            <button 
-              onClick={() => {
-                if (level === 'intraday') setLevel('daily');
-                else if (level === 'daily') setLevel('monthly');
-                else if (level === 'monthly') setLevel('yearly');
-              }}
-              className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"
-            >
-              <ArrowLeft className="w-5 h-5 text-slate-500" />
-            </button>
+          {activeDays.length === 0 ? (
+            <p className="h-[280px] flex items-center justify-center text-sm text-slate-500">No uptime recorded in {MONTHS_LONG[month - 1]} {year}.</p>
+          ) : (
+            <div>
+              <ResponsiveContainer width="100%" height={280}>
+                <BarChart data={days} margin={{ top: 8, right: 64, left: -12, bottom: 0 }} barCategoryGap={2}>
+                  <CartesianGrid vertical={false} stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis dataKey="day" tickLine={false} axisLine={false} tick={AXIS} interval={0}
+                    tickFormatter={(d: number) => (d === 1 || d % 5 === 0 ? String(d) : '')} />
+                  <YAxis domain={[0, 24]} ticks={[0, 6, 12, 18, 24]} tickFormatter={(v: number) => `${v}h`} tickLine={false} axisLine={false} tick={AXIS} />
+                  <Tooltip cursor={{ fill: 'rgba(99,102,241,0.08)' }} content={(
+                    <ChartTip
+                      title={(p) => parseDate(p.date as string).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
+                      lines={(p) => (!p.active ? ['No data'] : [
+                        `${formatHrs(p.total_hours as number)} on`, `${p.boot_sessions} boot session${p.boot_sessions === 1 ? '' : 's'}`, 'Click for the day timeline'])}
+                    />
+                  )} />
+                  {monthAvg > 0 && (
+                    <ReferenceLine y={monthAvg} stroke="#64748b" strokeDasharray="4 4"
+                      label={{ value: `avg ${formatHrs(monthAvg)}`, position: 'right', fill: '#64748b', fontSize: 11 }} />
+                  )}
+                  <Bar dataKey="total_hours" radius={[4, 4, 0, 0]} maxBarSize={22} cursor="pointer"
+                    onClick={(d: { date?: string; active?: boolean }) => d.active && d.date && openDay(d.date)}>
+                    {days.map((d) => <Cell key={d.day} fill={d.date === today ? '#4338ca' : BAR} />)}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+              <p className="text-xs text-slate-500 text-center">Hours on per day · click a bar to see that day</p>
+            </div>
           )}
-          Uptime Analytics <span className="text-slate-400 font-normal text-lg">/ {hostname}</span>
-        </h2>
-        <button
-          onClick={handleExportPdf}
-          className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
-        >
-          <FileDown className="w-4 h-4" />
-          Export PDF
-        </button>
-      </div>
+        </>
+      ))}
 
-      {renderBreadcrumbs()}
-
-      <div className="flex-1 min-h-[400px]">
-        {/* YEARLY */}
-        {level === 'yearly' && (
-          <>
-            {yearLoading ? <div className="flex justify-center p-12"><Loader2 className="w-8 h-8 animate-spin text-indigo-500" /></div> : (
-              <ResponsiveContainer width="100%" height={400}>
-                <BarChart data={yearlyData?.years || []} onClick={handleYearClick} className="cursor-pointer">
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#334155" opacity={0.2} />
-                  <XAxis dataKey="year" tickLine={false} axisLine={false} tick={{fill: '#64748b'}} />
-                  <YAxis tickFormatter={formatHrs} tickLine={false} axisLine={false} tick={{fill: '#64748b'}} />
-                  <Tooltip 
-                    cursor={{fill: 'rgba(99, 102, 241, 0.1)'}}
-                    contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                    formatter={(val: number) => [formatHrs(val), 'Avg Daily Uptime']}
-                    labelFormatter={(label) => `Year ${label}`}
-                  />
-                  <Bar dataKey="avg_daily_hours" fill="#6366f1" radius={[4, 4, 0, 0]} maxBarSize={60} />
+      {/* YEAR: one bar per month */}
+      {view === 'year' && (yearQ.isLoading ? <Spinner /> : (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <Stat label="Avg per day on" value={formatHrs(yearActive ? yearTotal / yearActive : 0)} />
+            <Stat label="Total uptime" value={formatHrs(yearTotal)} />
+            <Stat label="Days on" value={`${yearActive}`} />
+            <Stat label="Busiest month" value={bestMonth ? MONTHS_LONG[bestMonth.month - 1] : '–'}
+              hint={bestMonth ? `${formatHrs(bestMonth.avg_daily_hours)} a day` : undefined} />
+          </div>
+          {yearActive === 0 ? (
+            <p className="h-[280px] flex items-center justify-center text-sm text-slate-500">No uptime recorded in {year}.</p>
+          ) : (
+            <div>
+              <ResponsiveContainer width="100%" height={280}>
+                <BarChart data={months} margin={{ top: 8, right: 8, left: -12, bottom: 0 }} barCategoryGap="22%">
+                  <CartesianGrid vertical={false} stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis dataKey="short" tickLine={false} axisLine={false} tick={AXIS} interval={0} />
+                  <YAxis tickFormatter={(v: number) => `${v}h`} tickLine={false} axisLine={false} tick={AXIS} allowDecimals={false} />
+                  <Tooltip cursor={{ fill: 'rgba(99,102,241,0.08)' }} content={(
+                    <ChartTip
+                      title={(p) => `${MONTHS_LONG[(p.month as number) - 1]} ${year}`}
+                      lines={(p) => (!p.active_days ? ['No data'] : [
+                        `${formatHrs(p.avg_daily_hours as number)} a day on average`, `on ${p.active_days} days · ${formatHrs(p.total_hours as number)} total`, 'Click for that month'])}
+                    />
+                  )} />
+                  <Bar dataKey="avg_daily_hours" radius={[4, 4, 0, 0]} maxBarSize={44} cursor="pointer"
+                    onClick={(m: { month?: number; active_days?: number }) => m.active_days && m.month && openMonth(m.month)}>
+                    {months.map((m) => <Cell key={m.month} fill={m.future ? BAR_FADED : BAR} />)}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
-            )}
-          </>
-        )}
+              <p className="text-xs text-slate-500 text-center">Average hours on per day, by month · click a bar to open that month</p>
+            </div>
+          )}
+        </>
+      ))}
 
-        {/* MONTHLY */}
-        {level === 'monthly' && (
-          <>
-            {monthLoading ? <div className="flex justify-center p-12"><Loader2 className="w-8 h-8 animate-spin text-indigo-500" /></div> : (
-              <ResponsiveContainer width="100%" height={400}>
-                <BarChart data={monthlyData?.months || []} onClick={handleMonthClick} className="cursor-pointer">
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#334155" opacity={0.2} />
-                  <XAxis dataKey="month_label" tickLine={false} axisLine={false} tick={{fill: '#64748b'}} />
-                  <YAxis tickFormatter={formatHrs} tickLine={false} axisLine={false} tick={{fill: '#64748b'}} />
-                  <Tooltip 
-                    cursor={{fill: 'rgba(16, 185, 129, 0.1)'}}
-                    contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                    formatter={(val: number) => [formatHrs(val), 'Avg Daily Uptime']}
-                    labelFormatter={(label) => `${label} ${selectedYear}`}
-                  />
-                  <Bar dataKey="avg_daily_hours" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={60} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </>
-        )}
-
-        {/* DAILY */}
-        {level === 'daily' && (
-          <>
-            {dayLoading ? <div className="flex justify-center p-12"><Loader2 className="w-8 h-8 animate-spin text-indigo-500" /></div> : (
-              <ResponsiveContainer width="100%" height={400}>
-                <BarChart data={dailyData?.days || []} onClick={handleDayClick} className="cursor-pointer">
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#334155" opacity={0.2} />
-                  <XAxis dataKey="day" tickLine={false} axisLine={false} tick={{fill: '#64748b'}} />
-                  <YAxis tickFormatter={formatHrs} tickLine={false} axisLine={false} tick={{fill: '#64748b'}} />
-                  <Tooltip 
-                    cursor={{fill: 'rgba(14, 165, 233, 0.1)'}}
-                    contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                    formatter={(val: number, name: string, props: any) => [formatHrs(val), `Total Uptime (${props.payload.boot_sessions} boot sessions)`]}
-                    labelFormatter={(label) => `Date: ${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(label).padStart(2, '0')}`}
-                  />
-                  <ReferenceLine y={24} stroke="#cbd5e1" strokeDasharray="3 3" />
-                  <Bar dataKey="total_hours" fill="#0ea5e9" radius={[4, 4, 0, 0]} maxBarSize={40} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </>
-        )}
-
-        {/* INTRADAY */}
-        {level === 'intraday' && renderIntradayTimeline()}
-      </div>
+      {/* DAY: 24-hour timeline */}
+      {view === 'day' && (dayQ.isLoading ? <Spinner /> : (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <Stat label="Time on" value={formatHrs(dayOnline)} />
+            <Stat label="Sessions" value={String(blocks.length)} hint="boot to last report" />
+            <Stat label="First on" value={blocks.length ? clock(blocks[0].start) : '–'} />
+            <Stat label="Last seen" value={blocks.length ? clock(Math.max(...blocks.map((b) => b.end))) : '–'} />
+          </div>
+          {blocks.length === 0 ? (
+            <p className="h-[160px] flex items-center justify-center text-sm text-slate-500">This machine did not report on this day.</p>
+          ) : (
+            <div className="pt-2">
+              <div className="relative h-5 text-[11px] text-slate-500">
+                {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((hr) => (
+                  <span key={hr} className={cn('absolute -translate-x-1/2', hr === 0 && 'translate-x-0', hr === 24 && '-translate-x-full')}
+                    style={{ left: `${(hr / 24) * 100}%` }}>
+                    {hr % 24 === 0 ? '12a' : hr === 12 ? '12p' : hr > 12 ? `${hr - 12}p` : `${hr}a`}
+                  </span>
+                ))}
+              </div>
+              <div className="relative h-12 rounded-md bg-slate-100 dark:bg-slate-800">
+                {[3, 6, 9, 12, 15, 18, 21].map((hr) => (
+                  <div key={hr} className="absolute inset-y-0 border-l border-slate-200 dark:border-slate-700" style={{ left: `${(hr / 24) * 100}%` }} />
+                ))}
+                {blocks.map((b) => {
+                  const left = Math.max(0, ((b.start * 1000 - dayStart) / dayMs) * 100);
+                  const width = Math.max(0.3, Math.min(100 - left, (((b.end - b.start) * 1000) / dayMs) * 100));
+                  return (
+                    <div key={`${b.start}-${b.end}`} className="group absolute inset-y-1 rounded-[3px] bg-indigo-500 hover:bg-indigo-600"
+                      style={{ left: `${left}%`, width: `${width}%` }}>
+                      <div className="hidden group-hover:block absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg px-3 py-2 text-xs">
+                        <p className="font-semibold text-slate-800 dark:text-slate-100">{clock(b.start)} – {clock(b.end)}</p>
+                        <p className="text-slate-600 dark:text-slate-400">{formatHrs((b.end - b.start) / 3600)} · booted {new Date(b.boot_time * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex gap-4 text-xs text-slate-500 mt-2">
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-sm bg-indigo-500" /> On and reporting</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-sm bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600" /> Off / no data</span>
+              </div>
+              <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                {blocks.map((b) => (
+                  <div key={`row-${b.start}`} className="flex items-center justify-between py-1.5 text-sm">
+                    <span className="text-slate-700 dark:text-slate-300 tabular-nums">{clock(b.start)} – {clock(b.end)}</span>
+                    <span className="text-slate-500 tabular-nums">{formatHrs((b.end - b.start) / 3600)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      ))}
     </div>
   );
 }

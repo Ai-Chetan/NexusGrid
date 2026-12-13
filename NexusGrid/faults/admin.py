@@ -1,4 +1,5 @@
 from django.contrib import admin
-from .models import FaultReport
+from .models import FaultReport, ResolutionFeedback
 
 admin.site.register(FaultReport)
+admin.site.register(ResolutionFeedback)

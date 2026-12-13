@@ -369,3 +369,51 @@ class System(models.Model):
 
     def __str__(self):
         return f"{self.host_name or self.layout_item.name} - {self.get_status_display()}"
+
+class MaintenancePlan(models.Model):
+    """A recurring preventive check for one lab, e.g. "Monthly hardware check, every 30 days".
+
+    Time from ``start_date`` is cut into back-to-back windows of
+    ``frequency_days``. The lab's assistant must log the check once inside
+    each window; a window that ends without one is missed. See
+    api_v1/services/maintenance.py.
+    """
+    lab = models.ForeignKey(Lab, on_delete=models.CASCADE, related_name='maintenance_plans')
+    title = models.CharField(max_length=120)
+    checklist = models.TextField(blank=True, default='')
+    frequency_days = models.PositiveSmallIntegerField()
+    start_date = models.DateField()
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['lab__lab_name', 'title']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(frequency_days__gte=1) & models.Q(frequency_days__lte=365),
+                name='maintenance_frequency_range',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.title} ({self.lab}, every {self.frequency_days}d)"
+
+
+class MaintenanceVisit(models.Model):
+    """One completed check: the window it covers, who did it and when."""
+    plan = models.ForeignKey(MaintenancePlan, on_delete=models.CASCADE, related_name='visits')
+    window_start = models.DateField()
+    performed_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='maintenance_visits')
+    performed_on = models.DateField()
+    notes = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-performed_on']
+        constraints = [
+            models.UniqueConstraint(fields=['plan', 'window_start'], name='one_visit_per_window'),
+        ]
+
+    def __str__(self):
+        return f"{self.plan.title} done {self.performed_on} by {self.performed_by}"

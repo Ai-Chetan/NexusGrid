@@ -2,7 +2,7 @@ from rest_framework import serializers
 from django.utils import timezone
 from django.db.models import Q
 from login_manager.models import User
-from system_layout.models import LayoutItem, Lab, System, LabAssignment, PrivilegesConfig, MonitoringConfig, SYSTEM_TYPES, ALLOWED_CHILDREN
+from system_layout.models import LayoutItem, Lab, MaintenancePlan, System, LabAssignment, PrivilegesConfig, MonitoringConfig, SYSTEM_TYPES, ALLOWED_CHILDREN
 from faults.models import FaultReport
 from resources.models import ResourceRequest
 from monitoring.models import SystemInfo
@@ -338,6 +338,17 @@ class LabUpdateSerializer(serializers.ModelSerializer):
 
 # ─── Faults ─────────────────────────────────────────────────────────────────
 
+def lab_assistant_names(lab_ids):
+    """{lab_id: [username, ...]} of the currently active assistants of each lab."""
+    names = {}
+    rows = (LabAssignment.active_qs()
+            .filter(lab_id__in=[i for i in lab_ids if i], role_type=LabAssignment.ROLE_ASSISTANT)
+            .order_by('user__username').values_list('lab_id', 'user__username'))
+    for lab_id, username in rows:
+        names.setdefault(lab_id, []).append(username)
+    return names
+
+
 class FaultReportSerializer(serializers.ModelSerializer):
     system_host_name = serializers.CharField(source='system_name.host_name', read_only=True)
     system_item_id = serializers.IntegerField(source='system_name.layout_item_id', read_only=True, allow_null=True)
@@ -345,13 +356,15 @@ class FaultReportSerializer(serializers.ModelSerializer):
     reported_by_username = serializers.CharField(source='reported_by.username', read_only=True)
     # Nest resolution data to keep frontend response shape identical
     resolved = serializers.SerializerMethodField()
+    feedback = serializers.SerializerMethodField()
+    assigned_to = serializers.SerializerMethodField()
 
     class Meta:
         model = FaultReport
         fields = [
             'fault_id', 'system_name', 'system_host_name', 'system_item_id', 'lab_name',
             'reported_by', 'reported_by_username', 'fault_type',
-            'risk_factor', 'description', 'status', 'reported_at', 'resolved',
+            'risk_factor', 'description', 'status', 'reported_at', 'resolved', 'feedback', 'assigned_to',
         ]
         read_only_fields = ['fault_id', 'reported_at', 'reported_by']
 
@@ -363,6 +376,53 @@ class FaultReportSerializer(serializers.ModelSerializer):
                 'resolved_at': obj.resolved_at.isoformat(),
             }
         return None
+
+    def get_assigned_to(self, obj):
+        """Usernames of the lab's current assistants; [] when the lab has none (or the machine has no lab)."""
+        lab_id = obj.system_name.lab_id if obj.system_name_id else None
+        if not lab_id:
+            return []
+        assistants = self.context.get('lab_assistants')
+        if assistants is None:
+            assistants = lab_assistant_names([lab_id])
+        return assistants.get(lab_id, [])
+
+    def get_feedback(self, obj):
+        fb = getattr(obj, 'feedback', None)
+        if fb is None:
+            return None
+        return {
+            'rating': fb.rating,
+            'comment': fb.comment,
+            'is_complaint': fb.is_complaint,
+            'staff_username': fb.staff.username,
+            'updated_at': fb.updated_at.isoformat(),
+        }
+
+
+class MaintenancePlanInputSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MaintenancePlan
+        fields = ['lab', 'title', 'checklist', 'frequency_days', 'start_date', 'is_active']
+        extra_kwargs = {'frequency_days': {'min_value': 1, 'max_value': 365}}
+
+    def validate_title(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Give the check a name.')
+        return value
+
+
+class ResolutionFeedbackSerializer(serializers.Serializer):
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+    comment = serializers.CharField(required=False, allow_blank=True, default='', max_length=2000)
+    is_complaint = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        attrs['comment'] = attrs['comment'].strip()
+        if attrs['is_complaint'] and not attrs['comment']:
+            raise serializers.ValidationError({'comment': 'Say what was wrong with the fix.'})
+        return attrs
 
 
 class FaultReportCreateSerializer(serializers.ModelSerializer):

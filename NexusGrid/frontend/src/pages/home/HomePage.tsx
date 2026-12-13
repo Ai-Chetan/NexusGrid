@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity, AlertTriangle, Building2, Clock, Hourglass, IndianRupee, ListChecks, Package, PlusCircle, RefreshCw,
+  Activity, AlertTriangle, Building2, CalendarCheck, Clock, Hourglass, IndianRupee, ListChecks, Package, PlusCircle, RefreshCw,
   ShieldOff, UserCog, UserPlus, Users, WifiOff,
 } from 'lucide-react';
 import { homeApi } from '@/lib/api';
@@ -219,10 +219,13 @@ function AssistantView({ data }: { data: AssistantHome }) {
   const critical = data.faults.items.filter((f) => f.risk >= 4).length;
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Stat icon={AlertTriangle} label="Open faults" value={data.faults.count} sub={`${critical} high or critical risk`} tone={critical ? 'bad' : data.faults.count ? 'warn' : 'good'} to="/app/faults?status=open&sort=risk" />
         <Stat icon={Package} label="Requests to decide" value={data.requests.count} sub="oldest first below" tone={data.requests.count ? 'warn' : 'good'} to="/app/requests?status=Pending" />
         <Stat icon={WifiOff} label="Machines not reporting" value={data.offline.count} sub="agent stopped sending" tone={data.offline.count ? 'warn' : 'good'} to="/app/machines" />
+        <Stat icon={CalendarCheck} label="Maintenance checks due" value={data.maintenance.open}
+          sub={data.maintenance.due_soon ? `${data.maintenance.due_soon} due within 3 days` : 'none due in the next 3 days'}
+          tone={data.maintenance.due_soon ? 'warn' : 'good'} to="/app/maintenance" />
       </div>
       <div className="flex flex-wrap gap-2">
         <button className="btn-danger" onClick={() => setReportOpen(true)}><AlertTriangle className="w-4 h-4" /> Report fault</button>

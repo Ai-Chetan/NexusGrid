@@ -57,3 +57,32 @@ class FaultReport(models.Model):
 
     def __str__(self):
         return f"Fault {self.fault_id} - {self.system_name}"
+
+
+class ResolutionFeedback(models.Model):
+    """The reporting Lab Incharge's rating of how a fault was fixed.
+
+    One per fault. ``staff`` is the assistant who resolved it when the rating
+    was given, so the rating stays with them even if the fault is reopened.
+    A complaint is a rating flagged as unsatisfactory, with a reason.
+    """
+    fault = models.OneToOneField(FaultReport, on_delete=models.CASCADE, related_name='feedback')
+    staff = models.ForeignKey(User, on_delete=models.CASCADE, related_name='resolution_feedback')
+    rated_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    rating = models.PositiveSmallIntegerField()
+    comment = models.TextField(blank=True, default='')
+    is_complaint = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['staff', 'created_at'])]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(rating__gte=1) & models.Q(rating__lte=5),
+                name='feedback_rating_range',
+            ),
+        ]
+
+    def __str__(self):
+        return f"Feedback on fault {self.fault_id}: {self.rating}/5"

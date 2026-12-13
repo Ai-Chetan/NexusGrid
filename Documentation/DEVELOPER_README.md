@@ -135,7 +135,10 @@ The agent code is in `monitoring/script.py`.
 - `monitoring` includes the ingest and status endpoints used by remote hosts.
 - Many list views rely on query annotations, prefetching, and cached queries, so preserve those patterns when extending endpoints.
 - Regression tests live in `api_v1/tests.py` (`python manage.py test api_v1`); CI (`.github/workflows/ci.yml`) runs Django checks, migration-drift check, backend tests, and frontend typecheck/lint/build on every push/PR.
-- `seed_dummy_data` is destructive by design: it now requires `--confirm` plus the `SEED_DEMO_PASSWORD` environment variable. Never run it against a real database.
+- `seed_dummy_data` is destructive by design: it **empties every table** (all but `django_migrations`, `django_content_type`, `auth_permission`) and seeds a year of demo data: accounts for every role (including ChetanAdmin, ChetanIncharge and ChetanAssistant), two buildings with ten labs, faults with fixes, Incharge ratings and complaints, resource requests, scheduled maintenance, monitoring snapshots and notifications. It requires `--confirm` plus the `SEED_DEMO_PASSWORD` environment variable, which becomes every account's password. Never run it against a real database.
+  ```
+  SEED_DEMO_PASSWORD=... python manage.py seed_dummy_data --confirm
+  ```
 
 ## Suggested Workflow For Changes
 

@@ -26,7 +26,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api_v1.models import Notification
-from faults.models import FaultReport
+from faults.models import FaultReport, ResolutionFeedback
 from login_manager.models import Role, User
 from monitoring.models import SystemCurrent, SystemInfo
 from resources.models import ResourceRequest
@@ -40,15 +40,16 @@ from .access import (
 )
 from .serializers import (
     AdminNotificationCreateSerializer, FaultReportCreateSerializer, FaultReportSerializer,
-    FaultStatusUpdateSerializer, LabAssignmentCreateSerializer, LabAssignmentInputSerializer,
+    FaultStatusUpdateSerializer, lab_assistant_names, LabAssignmentCreateSerializer, LabAssignmentInputSerializer,
     LabAssignmentSerializer, LabSerializer, LabUpdateSerializer, LayoutItemCreateSerializer,
     LayoutItemSerializer, LayoutItemUpdateSerializer, MonitoringConfigSerializer,
-    NotificationSerializer, PrivilegesConfigSerializer, ResourceCreateSerializer,
+    MaintenancePlanInputSerializer, NotificationSerializer, PrivilegesConfigSerializer, ResolutionFeedbackSerializer, ResourceCreateSerializer,
     ResourceRequestSerializer, ResourceStatusUpdateSerializer, SystemInfoSerializer,
     SystemInfoSummarySerializer, SystemSerializer, UserSerializer, UserUpdateSerializer,
 )
 from .services.notifications import admin_user_ids, create_notifications, lab_assistant_ids_for_lab
 from .services.uptime import calculate_daily_uptime as _calculate_daily_uptime  # noqa: F401 (monitoring ingest imports it)
+from .services.uptime import intraday_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -994,7 +995,7 @@ class FaultListView(ScopedAPIView):
 
     def get(self, request):
         qs = self.scope.faults(
-            FaultReport.objects.select_related('system_name', 'system_name__lab', 'reported_by', 'resolved_by')
+            FaultReport.objects.select_related('system_name', 'system_name__lab', 'reported_by', 'resolved_by', 'feedback__staff')
         )
         qs = _filter_work(request, qs, time_field='reported_at', search_fields=(
             'system_name__host_name', 'system_name__lab__lab_name', 'fault_type', 'description'))
@@ -1003,7 +1004,9 @@ class FaultListView(ScopedAPIView):
         sort = request.GET.get('sort', 'newest')
         order = {'oldest': ('reported_at',), 'risk': ('-risk_factor', 'reported_at')}.get(sort, ('-reported_at',))
         qs = qs.order_by(*order)
-        return _paginate(request, qs, lambda page: FaultReportSerializer(page, many=True).data)
+        return _paginate(request, qs, lambda page: FaultReportSerializer(page, many=True, context={
+            'lab_assistants': lab_assistant_names({f.system_name.lab_id for f in page}),
+        }).data)
 
     def post(self, request):
         ser = FaultReportCreateSerializer(data=request.data, context={'request': request})
@@ -1033,7 +1036,7 @@ class FaultDetailView(ScopedAPIView):
 
     def _get(self, pk):
         return Scope.get_or_404(
-            self.scope.faults(FaultReport.objects.select_related('system_name', 'system_name__lab', 'reported_by', 'resolved_by')),
+            self.scope.faults(FaultReport.objects.select_related('system_name', 'system_name__lab', 'reported_by', 'resolved_by', 'feedback__staff')),
             pk=pk,
         )
 
@@ -1394,6 +1397,161 @@ class AdminStaffActivityView(ScopedAPIView):
             'resources_requested': requested_by.get(u.id, 0),
         } for u in staff]
         return Response({'start': start.isoformat() if start else None, 'end': end.isoformat() if end else None, 'staff': rows})
+
+
+class FaultFeedbackView(ScopedAPIView):
+    """The reporting Lab Incharge rates a resolved fault's fix, optionally as a complaint.
+
+    PUT creates or replaces the rating. It counts toward the resolving
+    assistant's performance score (see services/performance.py).
+    """
+    roles = frozenset({INCHARGE})
+
+    def _get(self, pk):
+        return Scope.get_or_404(self.scope.faults(FaultReport.objects.select_related(
+            'system_name', 'system_name__lab', 'reported_by', 'resolved_by', 'feedback__staff')), pk=pk)
+
+    def put(self, request, pk):
+        fault = self._get(pk)
+        user = request.user
+        if fault.reported_by_id != user.id:
+            return Response({'detail': 'Only the person who reported this fault can rate its fix.'}, status=403)
+        if fault.status != 'resolved' or not fault.resolved_by_id:
+            return Response({'detail': 'Only resolved faults can be rated.'}, status=400)
+        if fault.resolved_by_id == user.id:
+            return Response({'detail': 'You cannot rate your own fix.'}, status=400)
+        ser = ResolutionFeedbackSerializer(data=request.data)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        data = ser.validated_data
+        previous = getattr(fault, 'feedback', None)
+        changed = (previous is None or previous.rating != data['rating']
+                   or previous.is_complaint != data['is_complaint'])
+        ResolutionFeedback.objects.update_or_create(
+            fault=fault,
+            defaults={'staff': fault.resolved_by, 'rated_by': user, 'rating': data['rating'],
+                      'comment': data['comment'], 'is_complaint': data['is_complaint']},
+        )
+
+        if changed:
+            host = fault.system_name.host_name
+            if data['is_complaint']:
+                message = (f"{user.username} filed a complaint about the fix for fault #{fault.fault_id} on {host} "
+                           f"({data['rating']}/5): {data['comment'][:200]}")
+                recipients = set(admin_user_ids()) | {fault.resolved_by_id}
+            else:
+                message = f"{user.username} rated the fix for fault #{fault.fault_id} on {host} {data['rating']}/5."
+                recipients = {fault.resolved_by_id}
+            create_notifications(recipient_ids=recipients, message=message, related_to='fault_status_update',
+                                 related_id=fault.fault_id, created_by_id=user.id)
+        return Response(FaultReportSerializer(self._get(pk)).data)
+
+
+class MaintenancePlanListView(ScopedAPIView):
+    """Scheduled maintenance checks. GET: plans in my labs (Admin: all). POST: Admin creates one."""
+    role_policy = {'GET': WORKING_ROLES, 'POST': ADMIN_ONLY}
+
+    def get(self, request):
+        from .services.maintenance import plan_rows, plans_for_scope
+
+        qs = plans_for_scope(self.scope)
+        lab_id = request.GET.get('lab_id', '').strip()
+        if lab_id.isdigit():
+            qs = qs.filter(lab_id=int(lab_id))
+        if request.GET.get('active') == '1':
+            qs = qs.filter(is_active=True)
+        return Response({'plans': plan_rows(qs)})
+
+    def post(self, request):
+        from .services.maintenance import plan_rows, plans_for_scope
+
+        ser = MaintenancePlanInputSerializer(data=request.data)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        plan = ser.save(created_by=request.user)
+        return Response(plan_rows(plans_for_scope(self.scope).filter(pk=plan.pk))[0], status=201)
+
+
+class MaintenancePlanDetailView(ScopedAPIView):
+    """Admin edits, pauses (is_active) or deletes a plan. Deleting also removes its logged checks."""
+    roles = ADMIN_ONLY
+
+    def patch(self, request, pk):
+        from system_layout.models import MaintenancePlan
+
+        from .services.maintenance import plan_rows, plans_for_scope
+
+        plan = Scope.get_or_404(MaintenancePlan.objects.all(), pk=pk)
+        ser = MaintenancePlanInputSerializer(plan, data=request.data, partial=True)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        changes_windows = any(f in ser.validated_data and ser.validated_data[f] != getattr(plan, f)
+                              for f in ('start_date', 'frequency_days'))
+        if changes_windows and plan.visits.exists():
+            return Response({'detail': 'Checks were already logged against this schedule. '
+                                       'Pause this plan and create a new one to change its dates or frequency.'}, status=400)
+        ser.save()
+        return Response(plan_rows(plans_for_scope(self.scope).filter(pk=pk))[0])
+
+    def delete(self, request, pk):
+        from system_layout.models import MaintenancePlan
+
+        Scope.get_or_404(MaintenancePlan.objects.all(), pk=pk).delete()
+        return Response(status=204)
+
+
+class MaintenanceCompleteView(ScopedAPIView):
+    """The lab's assistant logs this window's check (today; no back-dating)."""
+    roles = frozenset({ASSISTANT})
+
+    def post(self, request, pk):
+        from django.db import IntegrityError
+
+        from system_layout.models import MaintenanceVisit
+
+        from .services.maintenance import plan_rows, plans_for_scope, window_bounds, window_index
+
+        plan = Scope.get_or_404(plans_for_scope(self.scope), pk=pk)
+        if not plan.is_active:
+            return Response({'detail': 'This check is paused.'}, status=400)
+        today = timezone.localdate()
+        k = window_index(plan, today)
+        if k is None:
+            return Response({'detail': f'This check starts on {plan.start_date:%d %b %Y}.'}, status=400)
+        window_start, _ = window_bounds(plan, k)
+        notes = request.data.get('notes', '')
+        if not isinstance(notes, str) or len(notes) > 2000:
+            return Response({'notes': 'Notes must be text, at most 2000 characters.'}, status=400)
+        try:
+            with transaction.atomic():
+                MaintenanceVisit.objects.create(plan=plan, window_start=window_start, performed_by=request.user,
+                                                performed_on=today, notes=notes.strip())
+        except IntegrityError:
+            return Response({'detail': 'This check is already done for the current period.'}, status=400)
+        return Response(plan_rows(plans_for_scope(self.scope).filter(pk=pk))[0], status=201)
+
+
+class StaffPerformanceView(ScopedAPIView):
+    """Lab Assistant scorecard and ranking over ?start=&end= (default: last 30 days).
+
+    Admin: every assistant. Assistant: only their own row, with their rank.
+    """
+    roles = ADMIN_ASSISTANT
+
+    def get(self, request):
+        from datetime import timedelta
+
+        from .services.performance import staff_performance
+
+        start, end = _parse_range(request.GET)
+        end = end or timezone.localdate()
+        start = start or end - timedelta(days=29)
+        if start > end:
+            return Response({'detail': 'start must be on or before end.'}, status=400)
+        data = staff_performance(start, end)
+        if request.user.role == ASSISTANT:
+            data['staff'] = [r for r in data['staff'] if r['user_id'] == request.user.id]
+        return Response(data)
 
 
 class AdminTaskSheetView(ScopedAPIView):
@@ -1910,19 +2068,8 @@ class AnalyticsIntradayView(ScopedAPIView):
             return Response({'detail': 'Invalid date format'}, status=400)
         snapshots = list(SystemInfo.objects.filter(hostname__iexact=hostname, timestamp__date=dt.date())
                          .order_by('timestamp').values('timestamp', 'boot_time'))
-        timeline, block = [], None
-        for snap in snapshots:
-            ts = snap['timestamp'].timestamp()
-            if block is None:
-                block = {'start': ts, 'end': ts, 'boot_time': snap['boot_time'] or ts}
-            elif snap['boot_time'] != block.get('original_boot_time') or (ts - block['end']) > 300:
-                timeline.append(block)
-                block = {'start': ts, 'end': ts, 'boot_time': snap['boot_time'] or ts, 'original_boot_time': snap['boot_time']}
-            else:
-                block['end'] = ts
-        if block:
-            timeline.append(block)
-        return Response({'item_id': int(request.GET['item_id']), 'hostname': hostname, 'date': date_str, 'timeline': timeline})
+        return Response({'item_id': int(request.GET['item_id']), 'hostname': hostname, 'date': date_str,
+                         'timeline': intraday_blocks(snapshots)})
 
 
 class MonitoringConfigView(ScopedAPIView):

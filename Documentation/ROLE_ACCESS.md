@@ -21,10 +21,11 @@ return **403**.
 | Home (`/app`) | **Attention**: labs needing attention, stale and unassigned work, accounts waiting for access, money pending and spent this month | **Work queue**: open faults by urgency, pending requests, offline machines, all in my labs | **My labs**: health of each lab, progress of what I reported | **Waiting for access** screen |
 | Layout (`/app/layout`, `/app/layout/:id`) | Whole estate. Create, move, rename, delete, copy/paste, undo/redo, quick build, network view, QR sheet, lab assignments | Lands in my labs. Create, move, rename, delete **devices** inside my labs (admins are notified); copy/paste, undo/redo, quick build of devices, network view, QR sheet | Lands in my labs. View only, network view, QR sheet | — |
 | Machine (`/app/system/:itemId`) | Any machine: live metrics, history, uptime, faults, requests, status change, QR | Machines in my labs: same as Admin | Machines in my labs: status, current health summary, open faults, report fault / request resource, QR | — |
-| Faults (`/app/faults`) | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit/delete while unresolved | — |
+| Faults (`/app/faults`) | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit/delete while unresolved; rate the fix (1–5) or file a complaint once resolved | — |
 | Requests (`/app/requests`) | All. Approve/deny/fulfil with cost and quantity, delete | My labs + my own. Raise, fulfil/deny (admins are notified via status) | My own. Raise (my labs), edit/delete while pending | — |
+| Maintenance (`/app/maintenance`) | All scheduled checks. Schedule, edit, pause/resume, delete | Checks in my labs. Log the current period's check (today) | Checks in my labs, view only | — |
 | Machines list (`/app/machines`) | All monitored machines, offline first | Machines in my labs, offline first | — | — |
-| Reports (`/app/reports`) | Estate trends, PC status, replacement cost, budget, staff activity, task sheets, maintenance summary, PDF/CSV | My task sheet and maintenance summary for my labs | — | — |
+| Reports (`/app/reports`) | Estate trends, PC status, replacement cost, budget, staff activity, task sheets, maintenance summary, Lab Assistant performance leaderboard, PDF/CSV | My task sheet, maintenance summary for my labs, my own performance score and rank | — | — |
 | People (`/app/people`) | Create account (role + optional lab assignments in one step), change role, assign/revoke labs, delete account, lab coverage | — | — | — |
 | Settings (`/app/settings`) | Monitoring thresholds, assignment limits | — | — | — |
 | Profile (`/app/profile`) | Own account | Own account | Own account | Own account |
@@ -64,6 +65,7 @@ means filtered to my labs (Admin: everything).
 | `faults/:id` GET | yes | my labs + own | own | 403 |
 | `faults/:id` PATCH | 403 | status/risk, scoped | own, description/type, unresolved | 403 |
 | `faults/:id` DELETE | yes | 403 | own | 403 |
+| `faults/:id/feedback/` PUT (rate fix / complaint) | 403 | 403 | own, resolved, not own fix | 403 |
 | `resources/` GET | all | my labs + own | own | 403 |
 | `resources/` POST | 403 | scoped system | scoped system | 403 |
 | `resources/:id` GET | yes | my labs + own | own | 403 |
@@ -75,6 +77,10 @@ means filtered to my labs (Admin: everything).
 | `monitoring/config/` | yes | 403 | 403 | 403 |
 | `reports/`, `reports/details/` | yes | scoped (asked-for lab must be mine) | 403 | 403 |
 | `reports/maintenance-summary/` | yes | own work or one of my labs | 403 | 403 |
+| `maintenance/plans/` GET | all | scoped | scoped | 403 |
+| `maintenance/plans/` POST, `plans/:id` PATCH/DELETE | yes | 403 | 403 | 403 |
+| `maintenance/plans/:id/complete/` POST | 403 | scoped | 403 | 403 |
+| `reports/staff-performance/` | every assistant | own row only (with rank) | 403 | 403 |
 | `reports/replacement-costs/`, `reports/pc-status/` | yes | 403 | 403 | 403 |
 | `admin/staff-activity/`, `admin/budget-summary/` | yes | 403 | 403 | 403 |
 | `admin/task-sheet/` | any user | self only | 403 | 403 |

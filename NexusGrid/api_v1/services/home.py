@@ -20,6 +20,8 @@ from monitoring.models import SystemCurrent
 from resources.models import ResourceRequest
 from system_layout.models import Lab, LabAssignment, System
 
+from .maintenance import open_checks
+
 OPEN_FAULT_STATUSES = ('unaddressed', 'in-progress', 'scheduled')
 STALE_AFTER_DAYS = 7
 OFFLINE_ATTENTION_RATIO = 0.25
@@ -251,6 +253,7 @@ def assistant_home(scope) -> dict:
         'faults': {'count': faults.count(), 'items': [_fault_row(f, now) for f in faults[:50]]},
         'requests': {'count': requests.count(), 'items': [_request_row(r, now) for r in requests[:50]]},
         'offline': {'count': len(offline), 'items': offline[:100]},
+        'maintenance': open_checks(scope),
         'stale_after_days': STALE_AFTER_DAYS,
     }
 

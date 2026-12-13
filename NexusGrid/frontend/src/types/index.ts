@@ -200,6 +200,55 @@ export interface FaultReport {
     resolved_by_username: string | null;
     resolved_at: string;
   } | null;
+  feedback?: FaultFeedback | null;
+  /** Current assistants of the fault's lab; empty when the lab has none. */
+  assigned_to?: string[];
+}
+
+// ─── Scheduled maintenance ────────────────────────────────────────────────────
+
+export interface MaintenanceVisit { performed_by: string; performed_on: string; notes: string }
+
+export interface MaintenanceWindow {
+  start: string;
+  end: string;
+  state: 'done' | 'missed' | 'open';
+  visit: MaintenanceVisit | null;
+}
+
+export interface MaintenancePlan {
+  id: number;
+  lab_id: number;
+  lab_name: string;
+  title: string;
+  checklist: string;
+  frequency_days: number;
+  start_date: string;
+  is_active: boolean;
+  /** Current assistant of the lab, if any. */
+  assistant: string | null;
+  /** Null until the plan's start date. */
+  current: { start: string; end: string; days_left: number; done: boolean; visit: MaintenanceVisit | null } | null;
+  /** Up to the last six windows, oldest first, ending with the current one. */
+  recent: MaintenanceWindow[];
+}
+
+export interface MaintenancePlanInput {
+  lab: number;
+  title: string;
+  checklist: string;
+  frequency_days: number;
+  start_date: string;
+  is_active?: boolean;
+}
+
+/** The reporting Lab Incharge's rating of a fix (1-5); a complaint carries a reason. */
+export interface FaultFeedback {
+  rating: number;
+  comment: string;
+  is_complaint: boolean;
+  staff_username: string;
+  updated_at: string;
 }
 
 export interface FaultCreateRequest {
@@ -541,6 +590,8 @@ export interface AssistantHome {
   faults: { count: number; items: WorkFault[] };
   requests: { count: number; items: WorkRequest[] };
   offline: { count: number; items: OfflineMachine[] };
+  /** Scheduled checks not yet done this window, and how many close within 3 days. */
+  maintenance: { open: number; due_soon: number };
   stale_after_days: number;
 }
 

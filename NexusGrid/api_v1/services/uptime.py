@@ -35,3 +35,32 @@ def calculate_daily_uptime(snapshots, day_start_ts=None):
         else:
             total_seconds += max(0, max_seen - min_seen)
     return total_seconds
+
+
+def intraday_blocks(snapshots, gap=300):
+    """On-periods for one day, on the same rule as calculate_daily_uptime so the day view and the
+    daily total agree: a boot session runs from its boot (if that was today) or its first report,
+    to its last report. Snapshots without a boot time fall back to splitting on reporting gaps.
+    `snapshots` must be ordered by timestamp and cover a single day."""
+    if not snapshots:
+        return []
+    first = snapshots[0]['timestamp']
+    day_start = first.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    blocks, sessions, loose = [], {}, []
+    for s in snapshots:
+        ts = s['timestamp'].timestamp()
+        if s['boot_time'] is None:
+            loose.append(ts)
+        else:
+            sessions.setdefault(s['boot_time'], []).append(ts)
+    for boot, stamps in sessions.items():
+        start = boot if day_start <= boot <= stamps[0] else stamps[0]
+        blocks.append({'start': start, 'end': stamps[-1], 'boot_time': boot})
+    run = None
+    for ts in loose:
+        if run and ts - run['end'] <= gap:
+            run['end'] = ts
+        else:
+            run = {'start': ts, 'end': ts, 'boot_time': ts}
+            blocks.append(run)
+    return sorted(blocks, key=lambda b: b['start'])
