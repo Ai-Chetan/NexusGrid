@@ -77,7 +77,7 @@ export default function MachinesPage() {
                       const row = (
                         <div className="tbl-row md:grid-cols-[minmax(0,1fr)_minmax(280px,420px)_230px]">
                           <div className="flex items-center gap-3 min-w-0 flex-1 basis-56 md:basis-auto">
-                            <span className={cn('relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0', m.state === 'online' ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600' : 'bg-red-50 dark:bg-red-950/40 text-red-500')}>
+                            <span className={cn('relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0', 'bg-slate-100 dark:bg-slate-800 text-slate-500')}>
                               <Monitor className="w-4.5 h-4.5" />
                               <span className={cn('absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-900', STATE_DOT[m.state] ?? STATE_DOT.unknown)} />
                             </span>

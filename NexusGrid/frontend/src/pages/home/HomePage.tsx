@@ -35,12 +35,11 @@ function WaitingForAccess() {
   return (
     <div className="flex items-center justify-center min-h-[70vh] animate-fade-in">
       <div className="card relative overflow-hidden p-10 max-w-lg text-center">
-        <div aria-hidden className="absolute -top-24 left-1/2 -translate-x-1/2 w-80 h-80 rounded-full bg-amber-300/20 blur-3xl" />
         <div className="relative space-y-5">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 shadow-lg shadow-amber-500/30 flex items-center justify-center">
-            <ShieldOff className="w-8 h-8 text-white" />
+          <div className="w-12 h-12 mx-auto rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+            <ShieldOff className="w-6 h-6 text-slate-600 dark:text-slate-300" />
           </div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Waiting for access</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-white">Waiting for access</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
             Your account <strong>{user?.username}</strong> exists but has no role yet. An administrator
             needs to give you a role and assign your labs. This page updates on its own when they do.
@@ -79,32 +78,31 @@ function LabHealthCard({ lab, staleAfter }: { lab: LabHealth; staleAfter: number
   const up = Math.max(lab.systems - lab.offline - lab.non_functional, 0);
   return (
     <Link to={lab.room_id ? `/app/layout/${lab.room_id}` : '/app/layout'}
-      className="card relative overflow-hidden p-5 flex flex-col gap-4 hover:-translate-y-0.5 hover:shadow-lg transition-all">
-      <span aria-hidden className="absolute inset-x-0 top-0 h-1" style={{ background: h.fill }} />
+      className="card p-5 flex flex-col gap-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="font-bold text-slate-900 dark:text-white truncate">{lab.name}</p>
+          <p className="font-semibold text-slate-900 dark:text-white truncate">{lab.name}</p>
           <p className="text-xs text-slate-500 truncate">{lab.location || lab.code || 'Lab'}</p>
         </div>
         <Ring value={up} total={lab.systems} size={52} color={h.fill} label="Machines working" />
       </div>
       <div className="grid grid-cols-3 gap-2 text-center">
         {[
-          ['Down', lab.offline + lab.non_functional, lab.offline + lab.non_functional ? 'text-red-600 dark:text-red-400' : ''],
+          ['Down', lab.offline + lab.non_functional, ''],
           ['Faults', lab.open_faults, lab.critical_faults ? 'text-red-600 dark:text-red-400' : ''],
           ['Requests', lab.pending_requests, ''],
         ].map(([label, n, tone]) => (
           <div key={label as string} className="rounded-xl bg-slate-50 dark:bg-slate-800/60 py-2">
-            <p className={cn('text-lg font-bold tabular-nums text-slate-800 dark:text-slate-100', tone as string)}>{n as number}</p>
-            <p className="text-[10px] uppercase tracking-wider text-slate-500">{label as string}</p>
+            <p className={cn('text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100', tone as string)}>{n as number}</p>
+            <p className="text-xs text-slate-500">{label as string}</p>
           </div>
         ))}
       </div>
       <div className="flex flex-wrap gap-1.5 min-h-[22px]">
         {!lab.has_assistant && <ReasonChip reason="no_assistant" />}
-        {lab.critical_faults > 0 && <span className="badge bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900">{lab.critical_faults} critical</span>}
-        {(lab.stale_faults + lab.stale_requests) > 0 && <span className="badge bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900">{lab.stale_faults + lab.stale_requests} waiting &gt; {staleAfter}d</span>}
-        {healthOf(lab) === 'good' && <span className={cn('badge border-transparent', h.soft, h.text)}>All good</span>}
+        {lab.critical_faults > 0 && <span className="text-xs text-red-600 dark:text-red-400">{lab.critical_faults} critical</span>}
+        {(lab.stale_faults + lab.stale_requests) > 0 && <span className="text-xs text-slate-500">· {lab.stale_faults + lab.stale_requests} waiting &gt; {staleAfter}d</span>}
+        {healthOf(lab) === 'good' && <span className="text-xs text-slate-500">All good</span>}
       </div>
     </Link>
   );
@@ -287,7 +285,7 @@ function AssistantView({ data }: { data: AssistantHome }) {
       </Section>
 
       <div>
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-3">Your labs</h2>
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">Your labs</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {data.labs.map((lab) => <LabHealthCard key={lab.id} lab={lab} staleAfter={data.stale_after_days} />)}
         </div>
@@ -380,21 +378,15 @@ export default function HomePage() {
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-brand-900 to-indigo-900 text-white px-6 py-5 sm:px-8 shadow-xl shadow-brand-900/20">
-        <div aria-hidden className="absolute -right-16 -top-20 w-80 h-80 rounded-full bg-sky-400/20 blur-3xl" />
-        <div aria-hidden className="absolute right-40 -bottom-24 w-72 h-72 rounded-full bg-indigo-400/20 blur-3xl" />
-        <div aria-hidden className="absolute inset-0 opacity-[0.07] bg-[linear-gradient(rgba(255,255,255,0.6)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.6)_1px,transparent_1px)] bg-[size:32px_32px]" />
-        <div className="relative flex items-center gap-4">
-          <div className="flex-1 min-w-0">
-            <p className="text-sm text-sky-200/90">{greeting()}</p>
-            <h1 className="text-2xl font-bold tracking-tight truncate">{user?.username}</h1>
-            <p className="text-sm text-slate-300 mt-1">{subtitle}</p>
-          </div>
-          <button onClick={() => refetch()} className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center" aria-label="Refresh">
-            <RefreshCw className={cn('w-4 h-4', isFetching && 'animate-spin')} />
-          </button>
+      <div className="flex items-center gap-3">
+        <div className="flex-1 min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white truncate">{greeting()}, {user?.username}</h1>
+          <p className="text-sm text-slate-500">{subtitle}</p>
         </div>
-      </section>
+        <button onClick={() => refetch()} className="btn-ghost !px-2.5" aria-label="Refresh">
+          <RefreshCw className={cn('w-4 h-4', isFetching && 'animate-spin')} />
+        </button>
+      </div>
       {isLoading || !data ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 animate-pulse">
           {Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-32 card" />)}

@@ -334,7 +334,7 @@ export function LabStaff({ labId, labName, assignments }: { labId: number; labNa
     const current = assignments.filter((a) => a.role_type === role);
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5"><Icon className="w-3.5 h-3.5" />{label}</span>
+        <span className="text-xs font-medium text-slate-500 flex items-center gap-1.5"><Icon className="w-3.5 h-3.5" />{label}</span>
         {current.map((a) => (
           <span key={a.id} className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 text-xs">
             {a.username}{a.end_date && <span className="text-slate-400"> · until {a.end_date}</span>}

@@ -375,7 +375,6 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
     <div className="space-y-4 animate-fade-in">
       {/* Hero: where am I, and how healthy is everything here */}
       <section className="card relative overflow-hidden">
-        <div aria-hidden className="absolute inset-0 bg-gradient-to-r from-brand-500/[0.07] via-transparent to-emerald-500/[0.06] pointer-events-none" />
         <div className="relative p-5 flex flex-col lg:flex-row lg:items-center gap-5">
           <div className="flex items-start gap-4 min-w-0 flex-1">
             <IconTile icon={LevelIcon} tone={levelTone} size="lg" />
@@ -393,7 +392,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
                   </span>
                 ))}
               </nav>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white truncate">{title}</h1>
+              <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white truncate">{title}</h1>
               <p className="text-sm text-slate-500">{subtitle}</p>
             </div>
           </div>
@@ -401,9 +400,9 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
           {isRoom ? (
             <div className="flex flex-wrap gap-2 lg:max-w-[46%]">
               {(['fault', 'request', 'broken', 'online', 'on', 'off'] as DeviceState[]).map((st) => (
-                <span key={st} className={cn('inline-flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-xl text-xs font-medium ring-1 ring-slate-200 dark:ring-slate-700 bg-white/70 dark:bg-slate-800/60', !counts[st] && 'opacity-40')}>
+                <span key={st} className={cn('inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs border border-slate-200 dark:border-slate-700', !counts[st] && 'opacity-40')}>
                   <span className={cn('w-2.5 h-2.5 rounded-full', STATE_STYLE[st].dot)} />
-                  <span className="tabular-nums font-bold text-slate-800 dark:text-slate-100">{counts[st] ?? 0}</span>
+                  <span className="tabular-nums font-semibold text-slate-900 dark:text-slate-100">{counts[st] ?? 0}</span>
                   <span className="text-slate-500">{STATE_STYLE[st].label}</span>
                 </span>
               ))}
@@ -415,7 +414,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
                   <span><strong className="tabular-nums">{totals.devices}</strong> <span className="text-slate-500">machines</span></span>
                   <span className="text-red-600 dark:text-red-400"><strong className="tabular-nums">{totals.faults}</strong> open faults</span>
-                  <span className="text-blue-600 dark:text-blue-400"><strong className="tabular-nums">{totals.requests}</strong> requests</span>
+                  <span className="text-slate-600 dark:text-slate-300"><strong className="tabular-nums">{totals.requests}</strong> requests</span>
                 </div>
                 <HealthBar stats={totals} showLegend />
               </div>
@@ -430,7 +429,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
       </section>
 
       {/* Toolbar */}
-      <div className={cn('card px-3 py-2.5 flex flex-wrap items-center gap-2', edit && 'ring-2 ring-amber-400/70 bg-amber-50/60 dark:bg-amber-950/20')}>
+      <div className={cn('card px-3 py-2.5 flex flex-wrap items-center gap-2', edit && 'border-brand-300 dark:border-brand-800')}>
         <div className="flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800" role="group" aria-label="View">
           {viewOptions.filter(([m]) => !(edit && m === 'section')).map(([mode, Icon, label]) => (
             <button key={mode} type="button" onClick={() => { setViewMode(mode); if (mode !== 'section') localStorage.setItem(VIEW_KEY, mode); }}
@@ -452,7 +451,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
             <input className="input !py-1.5 pl-8 !w-48" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find by name" aria-label="Find by name" />
           </div>
         )}
-        {edit && <span className="text-xs text-amber-800 dark:text-amber-300 font-medium">Editing · drag to move, Shift-click to select several{!isAdmin && ' · admins are notified'}</span>}
+        {edit && <span className="text-xs text-slate-600 dark:text-slate-400">Editing · drag to move, Shift-click to select several{!isAdmin && ' · admins are notified'}</span>}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {!edit && isRoom && children.some((c) => c.code) && (

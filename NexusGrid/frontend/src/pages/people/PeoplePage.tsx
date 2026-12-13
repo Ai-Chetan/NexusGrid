@@ -249,11 +249,11 @@ function LabCoverage({ labs, focusLab }: { labs: Lab[]; focusLab: number | null 
                 const Icon = role === 'incharge' ? UserCog : Wrench;
                 return holder ? (
                   <span key={role} className="flex items-center gap-2 min-w-0">
-                    <span className="w-7 h-7 rounded-full bg-gradient-to-br from-brand-400 to-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">{holder.username.charAt(0).toUpperCase()}</span>
+                    <span className="w-7 h-7 rounded-full bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center shrink-0">{holder.username.charAt(0).toUpperCase()}</span>
                     <span className="truncate">{holder.username}</span>
                   </span>
                 ) : (
-                  <button key={role} className="inline-flex items-center gap-1.5 justify-self-start px-2.5 py-1 rounded-lg border border-dashed border-red-300 dark:border-red-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30" onClick={() => setAssign({ lab: l, role })}>
+                  <button key={role} className="inline-flex items-center gap-1.5 justify-self-start px-2.5 py-1 rounded-md border border-dashed border-slate-300 dark:border-slate-600 text-xs text-slate-600 dark:text-slate-300 hover:border-brand-400 hover:text-brand-600" onClick={() => setAssign({ lab: l, role })}>
                     <Icon className="w-3.5 h-3.5" /> Assign {role}
                   </button>
                 );
@@ -355,7 +355,7 @@ export default function PeoplePage() {
                   {shown.map((u) => (
                     <div key={u.id} className={cn('tbl-row', USER_COLS)}>
                       <div className="flex items-center gap-3 min-w-0 flex-1 basis-56 md:basis-auto">
-                        <span className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-400 to-indigo-600 text-white text-sm font-bold flex items-center justify-center shrink-0">{u.username.charAt(0).toUpperCase()}</span>
+                        <span className="w-9 h-9 rounded-full bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-sm font-bold flex items-center justify-center shrink-0">{u.username.charAt(0).toUpperCase()}</span>
                         <div className="min-w-0">
                           <p className="text-sm font-semibold truncate">{u.username}{u.id === me?.id && <span className="ml-2 px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-900/40 text-[10px] uppercase text-brand-600">you</span>}</p>
                           <p className="text-xs text-slate-500 truncate">{u.email} · joined {formatDate(u.date_joined)}</p>

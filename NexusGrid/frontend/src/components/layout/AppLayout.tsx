@@ -8,7 +8,7 @@ export default function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-100/70 dark:bg-slate-950">
+    <div className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950">
       {/* ── Mobile overlay ── */}
       {sidebarOpen && (
         <div
@@ -31,7 +31,6 @@ export default function AppLayout() {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <Header onSidebarToggle={() => setSidebarOpen(!sidebarOpen)} />
         <main className="relative flex-1 overflow-y-auto">
-          <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-gradient-to-b from-brand-100/60 via-indigo-50/30 to-transparent dark:from-brand-950/40 dark:via-slate-950/0" />
           <div className="relative mx-auto w-full max-w-[1600px] px-4 py-5 lg:px-8 lg:py-7">
             <Outlet />
           </div>

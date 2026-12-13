@@ -33,8 +33,8 @@ function WorkBadges({ faults, requests }: { faults: number; requests: number }) 
   if (!faults && !requests) return null;
   return (
     <span className="flex items-center gap-1.5">
-      {faults > 0 && <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-300 text-[10px] font-bold"><AlertTriangle className="w-3 h-3" />{faults}</span>}
-      {requests > 0 && <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-300 text-[10px] font-bold"><Package className="w-3 h-3" />{requests}</span>}
+      {faults > 0 && <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-red-600 dark:text-red-400" title="Open faults"><AlertTriangle className="w-3 h-3" />{faults}</span>}
+      {requests > 0 && <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500" title="Pending requests"><Package className="w-3 h-3" />{requests}</span>}
     </span>
   );
 }
@@ -47,7 +47,7 @@ function DeviceVisual({ child, name, isDark, compact }: TileVisualProps) {
     const Icon = iconFor(child.item_type);
     return (
       <div className="h-full flex flex-col items-center justify-center gap-2 px-2">
-        <span className="w-12 h-12 rounded-xl flex items-center justify-center text-white shadow-md" style={{ background: STATE_HEX[state] }}>
+        <span className="w-11 h-11 rounded-lg flex items-center justify-center text-white" style={{ background: STATE_HEX[state] }}>
           <Icon className="w-6 h-6" />
         </span>
         <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate max-w-full">{name}</span>
@@ -67,16 +67,15 @@ function DeviceVisual({ child, name, isDark, compact }: TileVisualProps) {
 
 function RoomVisual({ child, name, isDark }: TileVisualProps) {
   const st = child.stats;
-  const health = HEALTH_STYLE[st?.health ?? 'empty'];
   return (
     <div className="h-full flex flex-col">
-      <div className="relative h-[104px] px-6 pt-3 bg-gradient-to-b from-indigo-50 to-transparent dark:from-indigo-950/40">
+      <div className="relative h-[104px] px-6 pt-3 bg-slate-50 dark:bg-slate-800/40 grayscale opacity-80">
         <RoomVector isDark={isDark} />
-        <span className={cn('absolute top-2.5 right-2.5 w-3 h-3 rounded-full ring-4 ring-white dark:ring-slate-900', health.dot)} title={health.label} />
+
       </div>
       <div className="flex-1 px-3.5 pb-3 pt-1 flex flex-col justify-end gap-1.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{name}</span>
+          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{name}</span>
           <WorkBadges faults={st?.faults ?? 0} requests={st?.requests ?? 0} />
         </div>
         {st && st.devices > 0 ? <HealthBar stats={st} /> : <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800" />}
@@ -92,22 +91,22 @@ function FloorVisual({ child, name, isDark }: TileVisualProps) {
   return (
     <div className="h-full flex flex-col p-3.5 gap-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{name}</span>
+        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{name}</span>
         <WorkBadges faults={st?.faults ?? 0} requests={st?.requests ?? 0} />
       </div>
       {rooms.length ? (
         // A mini floor plan: one block per room, coloured by its health.
-        <div className="flex-1 min-h-0 grid gap-1.5 p-1.5 rounded-lg border-2 border-blue-300/70 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30"
+        <div className="flex-1 min-h-0 grid gap-1.5 p-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40"
           style={{ gridTemplateColumns: `repeat(${Math.min(rooms.length, 4)}, minmax(0, 1fr))` }}>
           {rooms.slice(0, 8).map((r) => (
-            <span key={r.id} className={cn('rounded-md px-1.5 py-1 text-[10px] font-semibold truncate border-l-4 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300')}
+            <span key={r.id} className={cn('rounded px-1.5 py-1 text-[10px] font-medium truncate border-l-2 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300')}
               style={{ borderLeftColor: HEALTH_STYLE[r.health].fill }} title={`${r.name} · ${HEALTH_STYLE[r.health].label}`}>
               {r.name}
             </span>
           ))}
         </div>
       ) : (
-        <div className="flex-1 min-h-0 opacity-70"><FloorVector isDark={isDark} /></div>
+        <div className="flex-1 min-h-0 opacity-60 grayscale"><FloorVector isDark={isDark} /></div>
       )}
       <span className="text-[11px] text-slate-500">{plural(child.child_count ?? 0, 'room')} · {plural(st?.devices ?? 0, 'machine')}</span>
     </div>
@@ -119,13 +118,13 @@ function BuildingVisual({ child, name, isDark }: TileVisualProps) {
   const health = st?.health ?? 'empty';
   return (
     <div className="h-full flex flex-col">
-      <div className="h-[150px] px-6 pt-3 bg-gradient-to-b from-sky-100 via-violet-50 to-transparent dark:from-sky-950/50 dark:via-violet-950/30">
+      <div className="h-[150px] px-6 pt-3 bg-slate-50 dark:bg-slate-800/40 grayscale opacity-80">
         <BuildingVector isDark={isDark} />
       </div>
       <div className="flex-1 px-3.5 pb-3 flex flex-col justify-end gap-1.5">
-        <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{name}</span>
+        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{name}</span>
         <div className="flex items-center justify-between gap-2">
-          <span className={cn('text-[11px] font-semibold', HEALTH_STYLE[health].text)}>{HEALTH_STYLE[health].label}</span>
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400"><span className={cn('w-1.5 h-1.5 rounded-full', HEALTH_STYLE[health].dot)} />{HEALTH_STYLE[health].label}</span>
           <WorkBadges faults={st?.faults ?? 0} requests={st?.requests ?? 0} />
         </div>
         <div className="flex flex-wrap gap-1">

@@ -185,7 +185,7 @@ export default function Header({ onSidebarToggle }: { onSidebarToggle: () => voi
   const title = PAGE_TITLES.find(([re]) => re.test(pathname))?.[1] ?? 'NexusGrid';
 
   return (
-    <header className="h-14 px-3 lg:px-8 flex items-center justify-between bg-white/80 dark:bg-slate-900/80 backdrop-blur border-b border-slate-200/80 dark:border-slate-800 shrink-0 z-20">
+    <header className="h-14 px-3 lg:px-8 flex items-center justify-between bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0 z-20">
       <div className="flex items-center gap-2 min-w-0">
         <button
           onClick={onSidebarToggle}

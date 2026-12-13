@@ -121,7 +121,7 @@ export default function FaultsPage() {
                           <span><StatusBadge status={f.status} /></span>
                           <div className="text-xs text-slate-500 min-w-0">
                             {!isIncharge && <p className="truncate">by {f.reported_by_username}</p>}
-                            <p className={cn(open && ageDays >= 7 && 'text-red-600 dark:text-red-400 font-semibold')}>{timeAgo(f.reported_at)}</p>
+                            <p className={cn(open && ageDays >= 7 && 'text-amber-700 dark:text-amber-400')}>{timeAgo(f.reported_at)}</p>
                           </div>
                           <div className="flex items-center justify-end gap-1 ml-auto md:ml-0">
                             {canHandleFaults && (

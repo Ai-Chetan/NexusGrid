@@ -15,26 +15,26 @@ export default function BuildingSection({ floors, buildingName }: { floors: Layo
   // Top floor first, like looking at the building.
   const stacked = [...floors].sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
   return (
-    <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-b from-sky-100 via-sky-50 to-emerald-50 dark:from-slate-900 dark:via-slate-950 dark:to-emerald-950/30 p-4 sm:p-8 overflow-x-auto">
+    <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 sm:p-8 overflow-x-auto">
       <div className="mx-auto max-w-5xl min-w-[560px]">
         {/* Roof */}
-        <div className="mx-6 h-4 rounded-t-xl bg-violet-300/80 dark:bg-violet-900" />
-        <div className="mx-2 h-3 bg-violet-400/80 dark:bg-violet-800 rounded-t-md flex items-center justify-center">
-          <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-violet-900 dark:text-violet-200">{buildingName}</span>
+        <div className="mx-6 h-3 rounded-t-md bg-slate-300 dark:bg-slate-700" />
+        <div className="mx-2 h-4 bg-slate-400 dark:bg-slate-600 rounded-t-sm flex items-center justify-center">
+          <span className="text-[10px] font-medium tracking-wide text-white">{buildingName}</span>
         </div>
-        <div className="border-x-[6px] border-violet-300 dark:border-violet-900 bg-white/70 dark:bg-slate-900/70 backdrop-blur">
+        <div className="border-x-4 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
           {stacked.map((f, i) => {
             const st = f.stats;
             const rooms = st?.rooms ?? [];
             return (
-              <div key={f.id} className={cn('flex items-stretch gap-3 p-3', i > 0 && 'border-t-4 border-violet-200 dark:border-violet-950')}>
+              <div key={f.id} className={cn('flex items-stretch gap-3 p-3', i > 0 && 'border-t-2 border-slate-200 dark:border-slate-800')}>
                 <button type="button" onClick={() => navigate(`/app/layout/${f.id}`)}
-                  className="w-36 shrink-0 text-left rounded-xl px-3 py-2.5 bg-violet-50 dark:bg-violet-950/40 hover:bg-violet-100 dark:hover:bg-violet-900/50 transition-colors group">
-                  <span className="flex items-center justify-between text-sm font-bold text-violet-900 dark:text-violet-200">
+                  className="w-36 shrink-0 text-left rounded-xl px-3 py-2.5 bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors group">
+                  <span className="flex items-center justify-between text-sm font-semibold text-slate-900 dark:text-slate-100">
                     <span className="truncate">{f.name}</span><ChevronRight className="w-4 h-4 opacity-0 group-hover:opacity-100" />
                   </span>
-                  <span className="block text-[11px] text-violet-700/80 dark:text-violet-300/70 mt-0.5">{plural(rooms.length, 'lab')} · {plural(st?.devices ?? 0, 'machine')}</span>
-                  {(st?.faults ?? 0) > 0 && <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400"><AlertTriangle className="w-3 h-3" />{st!.faults} open faults</span>}
+                  <span className="block text-[11px] text-slate-500 mt-0.5">{plural(rooms.length, 'lab')} · {plural(st?.devices ?? 0, 'machine')}</span>
+                  {(st?.faults ?? 0) > 0 && <span className="mt-1 inline-flex items-center gap-1 text-[11px] text-red-600 dark:text-red-400"><AlertTriangle className="w-3 h-3" />{st!.faults} open faults</span>}
                 </button>
                 <div className="flex-1 flex gap-2 min-h-[84px]">
                   {rooms.length === 0 ? (
@@ -45,13 +45,13 @@ export default function BuildingSection({ floors, buildingName }: { floors: Layo
                       <button key={r.id} type="button" onClick={() => navigate(`/app/layout/${r.id}`)}
                         style={{ flexGrow: Math.max(r.devices, 4), borderTopColor: h.fill }}
                         title={`${r.name} · ${r.devices} machines · ${h.label}`}
-                        className={cn('basis-0 min-w-[96px] rounded-xl border-t-[6px] px-3 py-2 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-lg', h.soft, 'ring-1', h.ring)}>
-                        <span className="block text-xs font-bold text-slate-800 dark:text-slate-100 truncate">{r.name}</span>
+                        className="basis-0 min-w-[96px] rounded-md border border-slate-200 dark:border-slate-700 border-t-[3px] bg-white dark:bg-slate-900 px-3 py-2 text-left transition-shadow hover:shadow-md">
+                        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">{r.name}</span>
                         <span className="flex items-center gap-1 text-[11px] text-slate-500 mt-1"><Monitor className="w-3 h-3" />{r.devices}</span>
                         {/* Desks: a row of tiny screens, one per machine (up to 24). */}
                         <span className="mt-2 flex flex-wrap gap-[3px]">
                           {Array.from({ length: Math.min(r.devices, 24) }).map((_, k) => (
-                            <span key={k} className="w-2 h-1.5 rounded-[1px] opacity-70" style={{ background: h.fill }} />
+                            <span key={k} className="w-2 h-1.5 rounded-[1px] bg-slate-300 dark:bg-slate-600" />
                           ))}
                         </span>
                       </button>
@@ -64,8 +64,8 @@ export default function BuildingSection({ floors, buildingName }: { floors: Layo
           {stacked.length === 0 && <p className="p-8 text-center text-sm text-slate-500">No floors yet.</p>}
         </div>
         {/* Ground floor entrance + lawn */}
-        <div className="mx-2 h-3 bg-violet-400/80 dark:bg-violet-800" />
-        <div className="h-3 rounded-b-lg bg-emerald-300/70 dark:bg-emerald-900/60" />
+        <div className="mx-2 h-2 bg-slate-400 dark:bg-slate-600" />
+        <div className="h-1.5 rounded-b bg-slate-300 dark:bg-slate-700" />
       </div>
     </div>
   );

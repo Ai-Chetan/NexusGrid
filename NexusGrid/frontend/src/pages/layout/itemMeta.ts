@@ -40,14 +40,16 @@ export function deviceState(c: LayoutChild): DeviceState {
   return 'unknown';
 }
 
+// Colour only where action is needed: red = fault / broken, amber = waiting
+// on a request. Healthy machines stay neutral; a small dot shows online.
 export const STATE_STYLE: Record<DeviceState, { label: string; dot: string; ring: string }> = {
-  fault:   { label: 'Open fault',        dot: 'bg-red-500',     ring: 'border-red-400 dark:border-red-500' },
-  request: { label: 'Pending request',   dot: 'bg-blue-500',    ring: 'border-blue-400 dark:border-blue-500' },
-  broken:  { label: 'Non-functional',    dot: 'bg-red-700',     ring: 'border-red-600 dark:border-red-700' },
-  online:  { label: 'Online',            dot: 'bg-emerald-500', ring: 'border-emerald-400 dark:border-emerald-600' },
-  on:      { label: 'Marked active',     dot: 'bg-emerald-300', ring: 'border-emerald-200 dark:border-emerald-800' },
-  off:     { label: 'Off / not reporting', dot: 'bg-slate-400', ring: 'border-slate-200 dark:border-slate-700' },
-  unknown: { label: 'Unknown',           dot: 'bg-slate-300',   ring: 'border-slate-200 dark:border-slate-700' },
+  fault:   { label: 'Open fault',          dot: 'bg-red-500',     ring: 'border-red-300 dark:border-red-800' },
+  request: { label: 'Pending request',     dot: 'bg-amber-500',   ring: 'border-amber-300 dark:border-amber-800' },
+  broken:  { label: 'Non-functional',      dot: 'bg-red-700',     ring: 'border-red-400 dark:border-red-700' },
+  online:  { label: 'Online',              dot: 'bg-emerald-500', ring: 'border-slate-200 dark:border-slate-700' },
+  on:      { label: 'Marked active',       dot: 'bg-slate-400',   ring: 'border-slate-200 dark:border-slate-700' },
+  off:     { label: 'Off / not reporting', dot: 'bg-slate-300',   ring: 'border-slate-200 dark:border-slate-700' },
+  unknown: { label: 'Unknown',             dot: 'bg-slate-200',   ring: 'border-slate-200 dark:border-slate-700' },
 };
 
 // Plan geometry: tiles snap to a 24px grid (same grid the old canvas saved positions on).
@@ -63,5 +65,5 @@ export const tileSize = (t: string) => TILE[t] ?? TILE.device;
 
 /** Hex colour per device state, for tinting the illustrations. */
 export const STATE_HEX: Record<DeviceState, string> = {
-  fault: '#ef4444', request: '#3b82f6', broken: '#b91c1c', online: '#10b981', on: '#34d399', off: '#94a3b8', unknown: '#cbd5e1',
+  fault: '#dc2626', request: '#d97706', broken: '#991b1b', online: '#475569', on: '#64748b', off: '#cbd5e1', unknown: '#e2e8f0',
 };

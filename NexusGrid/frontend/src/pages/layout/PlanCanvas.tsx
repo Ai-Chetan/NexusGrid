@@ -36,7 +36,7 @@ const Tile = memo(function Tile({ item, dx, dy, selected, edit, isDark, compact,
   const { child } = item;
   const size = tileSize(child.item_type);
   const isDevice = !CONTAINER_TYPES.has(child.item_type);
-  const ring = isDevice ? STATE_STYLE[deviceState(child)].ring : child.stats ? `border-transparent` : 'border-transparent';
+  const ring = isDevice ? STATE_STYLE[deviceState(child)].ring : 'border-slate-200 dark:border-slate-700';
   return (
     <button
       type="button"
@@ -46,11 +46,11 @@ const Tile = memo(function Tile({ item, dx, dy, selected, edit, isDark, compact,
       title={tileLabel(child, item.name)}
       aria-label={tileLabel(child, item.name)}
       className={cn(
-        'group absolute left-0 top-0 text-left select-none overflow-hidden rounded-2xl bg-white dark:bg-slate-900',
-        'border-2 shadow-[0_2px_6px_rgba(15,23,42,0.06),0_12px_24px_-12px_rgba(15,23,42,0.25)] focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+        'group absolute left-0 top-0 text-left select-none overflow-hidden rounded-lg bg-white dark:bg-slate-900',
+        'border shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
         ring,
-        edit ? 'cursor-grab active:cursor-grabbing touch-none' : 'cursor-pointer transition-[transform,box-shadow] duration-150 hover:-translate-y-0.5 hover:shadow-xl',
-        selected && 'ring-4 ring-brand-500/70 ring-offset-2 ring-offset-transparent',
+        edit ? 'cursor-grab active:cursor-grabbing touch-none' : 'cursor-pointer transition-shadow hover:shadow-md',
+        selected && 'ring-2 ring-brand-500',
       )}
       style={{ width: size.w, height: size.h, transform: `translate(${item.x + dx}px, ${item.y + dy}px)` }}
     >
@@ -109,11 +109,12 @@ interface Props {
   level?: string;
 }
 
+const GRID = 'bg-[radial-gradient(rgba(100,116,139,0.18)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.12)_1px,transparent_1px)] bg-[size:24px_24px]';
 const BACKDROP: Record<string, string> = {
-  root: 'bg-gradient-to-b from-sky-100 via-sky-50 to-emerald-50 dark:from-slate-900 dark:via-slate-950 dark:to-emerald-950/30',
-  building: 'bg-[linear-gradient(rgba(59,130,246,0.08)_1px,transparent_1px),linear-gradient(90deg,rgba(59,130,246,0.08)_1px,transparent_1px)] bg-[size:24px_24px] bg-blue-50/40 dark:bg-slate-950',
-  floor: 'bg-[linear-gradient(rgba(99,102,241,0.08)_1px,transparent_1px),linear-gradient(90deg,rgba(99,102,241,0.08)_1px,transparent_1px)] bg-[size:48px_48px] bg-indigo-50/40 dark:bg-slate-950',
-  room: 'bg-[conic-gradient(rgba(148,163,184,0.10)_25%,transparent_0_50%,rgba(148,163,184,0.10)_0_75%,transparent_0)] dark:bg-[conic-gradient(rgba(148,163,184,0.04)_25%,transparent_0_50%,rgba(148,163,184,0.04)_0_75%,transparent_0)] bg-[size:48px_48px] bg-slate-50 dark:bg-slate-950',
+  root: `${GRID} bg-slate-50 dark:bg-slate-950`,
+  building: `${GRID} bg-slate-50 dark:bg-slate-950`,
+  floor: `${GRID} bg-slate-50 dark:bg-slate-950`,
+  room: `${GRID} bg-white dark:bg-slate-950`,
 };
 
 const PAD = 48;
@@ -225,7 +226,7 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
     <div className="relative">
       <div
         ref={viewport}
-        className={cn('w-full overflow-auto rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-inner', BACKDROP[level] ?? BACKDROP.room, level === 'room' && 'ring-[6px] ring-inset ring-slate-300/60 dark:ring-slate-700/60')}
+        className={cn('w-full overflow-auto rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-inner', BACKDROP[level] ?? BACKDROP.room, level === 'room' && 'ring-4 ring-inset ring-slate-200 dark:ring-slate-800')}
         style={{ height: `min(calc(100vh - 280px), ${Math.max(380, Math.round(bounds.h * scale) + 24)}px)` }}
         onPointerDown={(e) => { if (edit && e.target === e.currentTarget) onSelect(null, false); }}
       >
@@ -243,7 +244,7 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
             {lines.length > 0 && (
               <svg className="absolute inset-0 pointer-events-none" width={bounds.w} height={bounds.h} aria-hidden>
                 {lines.map((l) => (
-                  <line key={l.id} x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} className="stroke-cyan-500/70 dark:stroke-cyan-400/60" strokeWidth={2} strokeDasharray="6 4" />
+                  <line key={l.id} x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} className="stroke-slate-400/70 dark:stroke-slate-500/70" strokeWidth={1.5} strokeDasharray="4 4" />
                 ))}
               </svg>
             )}

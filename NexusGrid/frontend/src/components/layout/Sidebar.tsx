@@ -20,9 +20,7 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
   };
 
   return (
-    <aside className="relative flex flex-col h-full bg-slate-950 text-slate-300 border-r border-white/5 overflow-hidden">
-      <div aria-hidden className="pointer-events-none absolute -top-24 -left-16 w-72 h-72 rounded-full bg-brand-600/25 blur-3xl" />
-      <div aria-hidden className="pointer-events-none absolute bottom-0 -right-24 w-64 h-64 rounded-full bg-indigo-600/15 blur-3xl" />
+    <aside className="relative flex flex-col h-full bg-slate-900 text-slate-300 border-r border-slate-800 overflow-hidden">
       <div className="relative flex items-center gap-3 px-5 py-5">
         <img src="/favicon.svg" alt="" className="w-9 h-9 rounded-xl ring-1 ring-white/10" />
         <div>
@@ -32,7 +30,7 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
       </div>
 
       <nav className="relative flex-1 overflow-y-auto px-3 py-2 space-y-1" aria-label="Main">
-        <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">{role === 'No Roles' ? 'Account' : 'Workspace'}</p>
+        <p className="px-3 pb-1 text-xs font-medium text-slate-500">{role === 'No Roles' ? 'Account' : 'Workspace'}</p>
         {items.map(({ to, label, icon: Icon, end }) => (
           <NavLink key={to} to={to} end={end} onClick={onClose} className={({ isActive }) => cn('sidebar-link', isActive && 'active')}>
             <Icon className="w-4.5 h-4.5 shrink-0" />
@@ -49,7 +47,7 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
 
         {!isAdmin && labs.length > 0 && (
           <div className="pt-4">
-            <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Assigned labs</p>
+            <p className="px-3 pb-1 text-xs font-medium text-slate-500">Assigned labs</p>
             {labs.map((lab) => (
               <NavLink
                 key={lab.id}
@@ -57,7 +55,7 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
                 onClick={onClose}
                 className={({ isActive }) => cn('sidebar-link py-1.5 text-xs', isActive && 'active')}
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+                <span className="w-1.5 h-1.5 rounded-full bg-slate-500 shrink-0" />
                 <span className="truncate">{lab.name}</span>
               </NavLink>
             ))}
@@ -73,7 +71,7 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
               className="flex items-center gap-3 flex-1 min-w-0 text-left hover:opacity-80"
               title="Your profile"
             >
-              <span className="w-8 h-8 bg-gradient-to-br from-brand-400 to-indigo-600 rounded-full flex items-center justify-center shrink-0 text-xs font-bold text-white">
+              <span className="w-8 h-8 bg-slate-700 rounded-full flex items-center justify-center shrink-0 text-xs font-bold text-white">
                 {user.username.charAt(0).toUpperCase()}
               </span>
               <span className="min-w-0">
