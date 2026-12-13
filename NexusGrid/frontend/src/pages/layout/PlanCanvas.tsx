@@ -9,7 +9,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { LayoutChild } from '@/types';
-import { CONTAINER_TYPES, STATE_STYLE, deviceState, snap, tileSize } from './itemMeta';
+import { CONTAINER_TYPES, snap, tileSize } from './itemMeta';
 import { TileVisual, tileLabel } from './Tiles';
 import { useTheme } from '@/hooks/useTheme';
 
@@ -36,7 +36,7 @@ const Tile = memo(function Tile({ item, dx, dy, selected, edit, isDark, compact,
   const { child } = item;
   const size = tileSize(child.item_type);
   const isDevice = !CONTAINER_TYPES.has(child.item_type);
-  const ring = isDevice ? STATE_STYLE[deviceState(child)].ring : 'border-slate-200 dark:border-slate-700';
+
   return (
     <button
       type="button"
@@ -46,11 +46,12 @@ const Tile = memo(function Tile({ item, dx, dy, selected, edit, isDark, compact,
       title={tileLabel(child, item.name)}
       aria-label={tileLabel(child, item.name)}
       className={cn(
-        'group absolute left-0 top-0 text-left select-none overflow-hidden rounded-lg bg-white dark:bg-slate-900',
-        'border shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
-        ring,
-        edit ? 'cursor-grab active:cursor-grabbing touch-none' : 'cursor-pointer transition-shadow hover:shadow-md',
-        selected && 'ring-2 ring-brand-500',
+        'group absolute left-0 top-0 text-left select-none rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+        isDevice
+          ? 'hover:bg-slate-100/70 dark:hover:bg-slate-800/50 hover:z-10'
+          : 'overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm hover:shadow-md transition-shadow',
+        edit ? 'cursor-grab active:cursor-grabbing touch-none' : 'cursor-pointer',
+        selected && 'ring-2 ring-brand-500 bg-brand-50/60 dark:bg-brand-950/30',
       )}
       style={{ width: size.w, height: size.h, transform: `translate(${item.x + dx}px, ${item.y + dy}px)` }}
     >
@@ -118,10 +119,37 @@ const BACKDROP: Record<string, string> = {
 };
 
 const PAD = 48;
+const ROOM_PAD = 88;
+
+/** The room drawn around its machines: walls, a door, windows and the front board. */
+function RoomShell({ w, h }: { w: number; h: number }) {
+  const inset = 28;
+  return (
+    <div aria-hidden className="absolute pointer-events-none" style={{ left: inset, top: inset, width: w - inset * 2, height: h - inset * 2 }}>
+      <div className="absolute inset-0 rounded-sm border-[6px] border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 bg-[linear-gradient(rgba(148,163,184,0.12)_1px,transparent_1px),linear-gradient(90deg,rgba(148,163,184,0.12)_1px,transparent_1px)] bg-[size:48px_48px]" />
+      {/* front board */}
+      <div className="absolute left-1/2 -translate-x-1/2 top-[6px] w-1/3 min-w-[120px] h-3 rounded-b bg-slate-700 dark:bg-slate-500 flex items-center justify-center">
+        <span className="text-[8px] font-medium tracking-wide text-white/80">BOARD</span>
+      </div>
+      {/* door: a gap in the bottom wall with its swing */}
+      <div className="absolute bottom-0 left-10 w-14 h-[6px] bg-white dark:bg-slate-900" />
+      <svg className="absolute left-10 bottom-[6px] overflow-visible" width="56" height="56">
+        <path d="M0 56 A56 56 0 0 1 56 0" fill="none" className="stroke-slate-300 dark:stroke-slate-600" strokeWidth="1.5" strokeDasharray="4 3" />
+        <line x1="0" y1="56" x2="0" y2="0" className="stroke-slate-400 dark:stroke-slate-500" strokeWidth="2" />
+      </svg>
+      {/* windows on the right wall */}
+      {[0.25, 0.55].map((t) => (
+        <div key={t} className="absolute -right-[6px] w-[6px] h-14 bg-sky-100 dark:bg-sky-900/60 border-y border-slate-300 dark:border-slate-600" style={{ top: `${t * 100}%` }} />
+      ))}
+    </div>
+  );
+}
 
 export default function PlanCanvas({ items, edit, selected, showNetwork, onSelect, onMove, onOpen, fitKey = 0, level = 'room' }: Props) {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
+  const isRoomLevel = level === 'room';
+  const pad = isRoomLevel ? ROOM_PAD : PAD;
   const viewport = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   const [drag, setDrag] = useState<{ ids: Set<number>; dx: number; dy: number } | null>(null);
@@ -136,8 +164,8 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
       w = Math.max(w, it.x + s.w);
       h = Math.max(h, it.y + s.h);
     }
-    return { w: w + PAD * 2, h: h + PAD * 2 };
-  }, [items]);
+    return { w: w + pad * 2, h: h + pad * 2 };
+  }, [items, pad]);
 
   const fit = useCallback(() => {
     const el = viewport.current;
@@ -146,7 +174,7 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
     const isRoom = level === 'room';
     const fitW = (el.clientWidth - 16) / bounds.w;
     const fitH = (window.innerHeight - 300) / bounds.h;
-    const readable = isRoom ? 0.7 : 0.55;
+    const readable = isRoom ? 0.6 : 0.55;
     const s = Math.min(isRoom ? 1 : 1.15, Math.max(Math.min(fitW, fitH), Math.min(readable, fitW < readable ? readable : fitW)));
     setScale(Math.max(0.3, Math.round(s * 100) / 100));
   }, [bounds.w, bounds.h, level]);
@@ -209,7 +237,7 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
     if (!hubs.length) return [];
     const centre = (i: PlanItem) => {
       const s = tileSize(i.child.item_type);
-      return { x: i.x + s.w / 2 + PAD, y: i.y + s.h / 2 + PAD };
+      return { x: i.x + s.w / 2 + pad, y: i.y + s.h / 2 + pad };
     };
     const hubCentres = hubs.map(centre);
     return items
@@ -220,14 +248,14 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
         const h = hubCentres.reduce((best, cur) => (Math.hypot(cur.x - c.x, cur.y - c.y) < Math.hypot(best.x - c.x, best.y - c.y) ? cur : best));
         return { id: i.child.id, x1: h.x, y1: h.y, x2: c.x, y2: c.y };
       });
-  }, [items, showNetwork]);
+  }, [items, showNetwork, pad]);
 
   return (
     <div className="relative">
       <div
         ref={viewport}
-        className={cn('w-full overflow-auto rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-inner', BACKDROP[level] ?? BACKDROP.room, level === 'room' && 'ring-4 ring-inset ring-slate-200 dark:ring-slate-800')}
-        style={{ height: `min(calc(100vh - 280px), ${Math.max(380, Math.round(bounds.h * scale) + 24)}px)` }}
+        className={cn('w-full overflow-auto rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-inner', BACKDROP[level] ?? BACKDROP.room, isRoomLevel && '!bg-slate-100 dark:!bg-slate-950 !bg-none')}
+        style={{ height: `min(calc(100vh - 240px), ${Math.max(380, Math.round(bounds.h * scale) + 24)}px)` }}
         onPointerDown={(e) => { if (edit && e.target === e.currentTarget) onSelect(null, false); }}
       >
         <div style={{ width: bounds.w * scale, height: bounds.h * scale, minWidth: '100%', minHeight: '100%' }} className="relative flex items-center justify-center">
@@ -248,7 +276,8 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
                 ))}
               </svg>
             )}
-            <div className="absolute" style={{ left: PAD, top: PAD }}>
+            {isRoomLevel && <RoomShell w={bounds.w} h={bounds.h} />}
+            <div className="absolute" style={{ left: pad, top: pad }}>
               {items.map((it) => {
                 const dragging = drag?.ids.has(it.child.id);
                 return (

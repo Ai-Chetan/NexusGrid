@@ -23,6 +23,8 @@ import ErrorState from '@/components/common/ErrorState';
 import type { LayoutChild, LayoutTreeNode, LayoutView } from '@/types';
 import { CONTAINER_TYPES, STATE_STYLE, TYPE_LABEL, deviceState, iconFor, snap, tileSize, type DeviceState } from './itemMeta';
 import BuildingSection from './BuildingSection';
+import FloorPlan from './FloorPlan';
+import Skyline from './Skyline';
 import { plural } from './Tiles';
 import { IconTile } from '@/components/common/PageHeader';
 import { HealthBar, Ring } from '@/components/common/viz';
@@ -53,7 +55,7 @@ function historyReducer(h: History, a: HistoryAction): History {
 
 const isDirty = (s: Staged) => Object.keys(s.pos).length > 0 || Object.keys(s.names).length > 0 || s.deletes.length > 0;
 
-type ViewMode = 'plan' | 'grid' | 'section';
+type ViewMode = 'plan' | 'grid' | 'map';
 const VIEW_KEY = 'nexusgrid-layout-view';
 const initialViewMode = (): ViewMode => {
   const saved = localStorage.getItem(VIEW_KEY);
@@ -121,7 +123,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
   const [history, dispatch] = useReducer(historyReducer, FRESH);
   const { staged, undo, redo } = history;
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [viewMode, setViewMode] = useState<ViewMode>(() => (initialViewMode() === 'grid' ? 'grid' : 'section'));
+  const [viewMode, setViewMode] = useState<ViewMode>(() => (initialViewMode() === 'grid' ? 'grid' : 'map'));
   const [showNetwork, setShowNetwork] = useState(false);
   const [filter, setFilter] = useState('');
   const [fitKey, setFitKey] = useState(0);
@@ -365,10 +367,12 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
   const subtitle = isRoom ? [data?.lab?.code, data?.lab?.location].filter(Boolean).join(' · ') || 'Lab'
     : levelType === 'root' ? (isAdmin ? plural(children.length, 'building') : `${plural(children.length, 'lab')} assigned to you`)
       : `${TYPE_LABEL[levelType] ?? levelType} · ${plural(children.length, levelType === 'building' ? 'floor' : 'room')}`;
-  const effectiveView: ViewMode = edit && viewMode === 'section' ? 'plan' : levelType !== 'building' && viewMode === 'section' ? 'plan' : viewMode;
+  // Each container level has a drawing of its own ("map"); rooms are drawn on the plan itself.
+  const mapLabel = isRoom ? null : levelType === 'root' ? (isAdmin ? 'Site' : 'Labs') : levelType === 'building' ? 'Section' : 'Floor plan';
+  const effectiveView: ViewMode = viewMode === 'map' && (edit || !mapLabel) ? 'plan' : viewMode;
   const viewOptions = ([
-    ...(levelType === 'building' ? [['section', Layers3, 'Section']] : []),
-    ['plan', LayoutGrid, 'Plan'], ['grid', Grid3x3, 'List'],
+    ...(mapLabel ? [['map', Layers3, mapLabel]] : []),
+    ['plan', LayoutGrid, isRoom ? 'Room' : 'Arrange'], ['grid', Grid3x3, 'List'],
   ] as [ViewMode, React.ElementType, string][]);
 
   return (
@@ -431,8 +435,8 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
       {/* Toolbar */}
       <div className={cn('card px-3 py-2.5 flex flex-wrap items-center gap-2', edit && 'border-brand-300 dark:border-brand-800')}>
         <div className="flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800" role="group" aria-label="View">
-          {viewOptions.filter(([m]) => !(edit && m === 'section')).map(([mode, Icon, label]) => (
-            <button key={mode} type="button" onClick={() => { setViewMode(mode); if (mode !== 'section') localStorage.setItem(VIEW_KEY, mode); }}
+          {viewOptions.filter(([m]) => !(edit && m === 'map')).map(([mode, Icon, label]) => (
+            <button key={mode} type="button" onClick={() => { setViewMode(mode); if (mode !== 'map') localStorage.setItem(VIEW_KEY, mode); }}
               className={cn('px-3 py-1.5 text-sm rounded-lg flex items-center gap-1.5 font-medium transition-colors',
                 effectiveView === mode ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200')}
               aria-pressed={effectiveView === mode}>
@@ -445,7 +449,7 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
             <Network className="w-4 h-4" /> Network
           </button>
         )}
-        {items.length > 12 && effectiveView !== 'section' && (
+        {items.length > 12 && effectiveView !== 'map' && (
           <div className="relative">
             <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input className="input !py-1.5 pl-8 !w-48" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find by name" aria-label="Find by name" />
@@ -498,8 +502,10 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
             action={can.child_types.length ? <button className="btn-primary" onClick={() => setModal('quick')}><Zap className="w-4 h-4" /> Quick build</button> : undefined}
           />
         </div>
-      ) : effectiveView === 'section' ? (
-        <BuildingSection floors={children} buildingName={title} />
+      ) : effectiveView === 'map' ? (
+        levelType === 'building' ? <BuildingSection floors={children} buildingName={title} />
+          : levelType === 'root' && isAdmin ? <Skyline buildings={children} />
+            : <FloorPlan rooms={children} corridor={levelType === 'floor'} />
       ) : effectiveView === 'plan' ? (
         <PlanCanvas items={visible} edit={edit} selected={selected} showNetwork={showNetwork} onSelect={onSelect} onMove={onMove} onOpen={onOpen} fitKey={fitKey} level={levelType} />
       ) : (

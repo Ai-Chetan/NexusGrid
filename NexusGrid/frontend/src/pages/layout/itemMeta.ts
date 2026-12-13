@@ -56,7 +56,7 @@ export const STATE_STYLE: Record<DeviceState, { label: string; dot: string; ring
 export const SNAP = 24;
 export const snap = (v: number) => Math.round(v / SNAP) * SNAP;
 export const TILE: Record<string, { w: number; h: number; stepX: number; stepY: number }> = {
-  device: { w: 148, h: 132, stepX: 168, stepY: 168 },
+  device: { w: 112, h: 104, stepX: 136, stepY: 136 },
   room: { w: 240, h: 196, stepX: 264, stepY: 216 },
   floor: { w: 312, h: 168, stepX: 336, stepY: 192 },
   building: { w: 216, h: 268, stepX: 240, stepY: 288 },

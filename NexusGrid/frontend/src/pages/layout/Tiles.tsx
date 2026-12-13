@@ -9,16 +9,10 @@ import { AlertTriangle, Package } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { HEALTH_STYLE, HealthBar } from '@/components/common/viz';
 import type { LayoutChild } from '@/types';
-import {
-  BuildingVector, ComputerVector, FloorVector, PrinterVector, RackVector, RoomVector, RouterVector, ServerVector,
-  SwitchVector, UPSVector,
-} from './art';
-import { STATE_HEX, STATE_STYLE, deviceState, iconFor, TYPE_LABEL } from './itemMeta';
+import { BuildingVector, FloorVector, RoomVector } from './art';
+import { STATE_STYLE, deviceState, TYPE_LABEL } from './itemMeta';
+import { DeviceGlyph } from './glyphs';
 
-const DEVICE_ART: Record<string, (p: { isDark: boolean; color: string }) => JSX.Element> = {
-  computer: ComputerVector, server: ServerVector, network_switch: SwitchVector, router: RouterVector,
-  printer: PrinterVector, ups: UPSVector, rack: RackVector,
-};
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -42,25 +36,24 @@ function WorkBadges({ faults, requests }: { faults: number; requests: number }) 
 function DeviceVisual({ child, name, isDark, compact }: TileVisualProps) {
   const state = deviceState(child);
   const style = STATE_STYLE[state];
-  const Art = DEVICE_ART[child.item_type];
-  if (compact || !Art) {
-    const Icon = iconFor(child.item_type);
-    return (
-      <div className="h-full flex flex-col items-center justify-center gap-2 px-2">
-        <span className="w-11 h-11 rounded-lg flex items-center justify-center text-white" style={{ background: STATE_HEX[state] }}>
-          <Icon className="w-6 h-6" />
-        </span>
-        <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate max-w-full">{name}</span>
-      </div>
-    );
-  }
+  const problem = state === 'fault' || state === 'broken' || state === 'request';
   return (
-    <div className="h-full flex flex-col">
-      <div className="flex-1 min-h-0 px-3 pt-2.5">{Art({ isDark, color: STATE_HEX[state] })}</div>
-      <div className="flex items-center gap-1.5 px-2.5 pb-2 pt-1">
-        <span className={cn('w-2 h-2 rounded-full shrink-0', style.dot, state === 'online' && 'animate-pulse')} />
-        <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate">{name}</span>
+    <div className="relative h-full flex flex-col items-center">
+      <div className={cn('w-full', compact ? 'h-[72px] px-3' : 'h-[76px] px-1.5 pt-1')}>
+        <DeviceGlyph type={child.item_type} state={state} isDark={isDark} />
       </div>
+      <span className={cn('mt-1 max-w-full truncate px-1.5 py-0.5 rounded text-[11px] font-medium',
+        problem ? 'bg-white dark:bg-slate-900 ring-1 text-slate-900 dark:text-slate-100' : 'text-slate-600 dark:text-slate-300',
+        state === 'request' ? 'ring-amber-300 dark:ring-amber-700' : 'ring-red-300 dark:ring-red-800')}>
+        {name}
+      </span>
+      {/* Hover card */}
+      <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1 z-20 hidden group-hover:block group-focus-visible:block w-48 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-left">
+        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">{name}</span>
+        <span className="block text-[11px] text-slate-500">{TYPE_LABEL[child.item_type] ?? child.item_type}{child.code ? ` · ${child.code}` : ''}</span>
+        <span className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300"><span className={cn('w-1.5 h-1.5 rounded-full', style.dot)} />{style.label}</span>
+        {child.online && state !== 'online' && <span className="flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />Online</span>}
+      </span>
     </div>
   );
 }
