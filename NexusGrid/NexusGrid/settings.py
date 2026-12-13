@@ -240,8 +240,9 @@ CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[
 # CORS_ALLOW_ALL_ORIGINS = True # Be careful with this in production!
 
 # Cross-site session auth (frontend on Vercel, API on Render) requires SameSite=None + Secure.
-SESSION_COOKIE_SAMESITE = 'None'
-CSRF_COOKIE_SAMESITE = 'None'
+# Browsers drop SameSite=None cookies that are not Secure, so local HTTP uses Lax.
+SESSION_COOKIE_SAMESITE = 'None' if SESSION_COOKIE_SECURE else 'Lax'
+CSRF_COOKIE_SAMESITE = 'None' if CSRF_COOKIE_SECURE else 'Lax'
 
 # ------------------------------------------------------------------------------
 # 12b. CACHE CONFIGURATION (django-redis)
