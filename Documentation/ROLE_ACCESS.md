@@ -20,9 +20,11 @@ return **403**.
 |---|---|---|---|---|
 | Home (`/app`) | **Attention**: labs needing attention, stale and unassigned work, accounts waiting for access, money pending and spent this month | **Work queue**: open faults by urgency, pending requests, offline machines, all in my labs | **My labs**: health of each lab, progress of what I reported | **Waiting for access** screen |
 | Layout (`/app/layout`, `/app/layout/:id`) | Whole estate. Create, move, rename, delete, copy/paste, undo/redo, quick build, network view, QR sheet, lab assignments | Lands in my labs. Create, move, rename, delete **devices** inside my labs (admins are notified); copy/paste, undo/redo, quick build of devices, network view, QR sheet | Lands in my labs. View only, network view, QR sheet | — |
-| Machine (`/app/system/:itemId`) | Any machine: live metrics, history, uptime, faults, requests, status change, QR | Machines in my labs: same as Admin | Machines in my labs: status, current health summary, open faults, report fault / request resource, QR | — |
-| Faults (`/app/faults`) | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit/delete while unresolved; rate the fix (1–5) or file a complaint once resolved | — |
-| Requests (`/app/requests`) | All. Approve/deny/fulfil with cost and quantity, delete | My labs + my own. Raise, fulfil/deny (admins are notified via status) | My own. Raise (my labs), edit/delete while pending | — |
+| Machine (`/app/system/:itemId`) | Any machine: live metrics, history, uptime, faults, requests, status change, QR | Machines in my labs: same as Admin | Machines in my labs: status, current health summary, open faults, report an issue, QR | — |
+| Issues (`/app/issues`), Faults tab | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit/delete while unresolved; rate the fix (1–5) or file a complaint once resolved | — |
+| Issues, Resources needed tab (raised by incharges for lab machines) | All. Fulfil/deny with cost and quantity, delete | My labs. Fulfil/deny, or forward to the administrators | My own. Raise (my labs), edit/delete while pending | — |
+| Requests (`/app/requests`), Equipment for staff tab (laptop, desktop, component for official use) | All, with a count per status. Export one list (PDF/CSV), change status of one or many with a note, delete | My own. Raise, edit/withdraw while pending | My own. Raise, edit/withdraw while pending | — |
+| Requests, Lab resources tab (forwarded, or raised by assistants) | All. Fulfil/deny with cost and quantity, delete | My labs + my own. Raise; the decision is the administrators' | — | — |
 | Maintenance (`/app/maintenance`) | All scheduled checks. Schedule, edit, pause/resume, delete | Checks in my labs. Log the current period's check (today) | Checks in my labs, view only | — |
 | Machines list (`/app/machines`) | All monitored machines, offline first | Machines in my labs, offline first | — | — |
 | Reports (`/app/reports`) | Estate trends, PC status, replacement cost, budget, staff activity, task sheets, maintenance summary, Lab Assistant performance leaderboard, PDF/CSV | My task sheet, maintenance summary for my labs, my own performance score and rank | — | — |
@@ -32,7 +34,7 @@ return **403**.
 | Notifications (header) | Own. Broadcast to everyone | Own | Own | — |
 | Scan QR (nav) | Opens any machine | Opens machines in my labs | Opens machines in my labs | — |
 
-Old routes redirect: `/app/dashboard` → `/app`, `/app/resources` → `/app/requests`,
+Old routes redirect: `/app/dashboard` → `/app`, `/app/faults` → `/app/issues`, `/app/resources` → `/app/requests`,
 `/app/monitoring` → `/app/machines`, `/app/users` → `/app/people`,
 `/app/admin` → `/app/settings`. Any page a role may not open redirects to `/app`.
 
@@ -69,8 +71,15 @@ means filtered to my labs (Admin: everything).
 | `resources/` GET | all | my labs + own | own | 403 |
 | `resources/` POST | 403 | scoped system | scoped system | 403 |
 | `resources/:id` GET | yes | my labs + own | own | 403 |
-| `resources/:id` PATCH | status/cost/qty | status/cost/qty, scoped | own, name/description/qty, pending | 403 |
+| `resources/:id` PATCH | status/cost/qty | status/cost/qty, scoped, not forwarded | own, name/description/qty/cost, pending | 403 |
 | `resources/:id` DELETE | yes | 403 | own | 403 |
+| `resources/:id/forward/` POST | 403 | pending, scoped | 403 | 403 |
+| `equipment/` GET | all | own | own | 403 |
+| `equipment/` POST | 403 | yes (no lab needed) | yes (no lab needed) | 403 |
+| `equipment/:id` GET | yes | own | own | 403 |
+| `equipment/:id` PATCH | 403 | own, pending | own, pending | 403 |
+| `equipment/:id` DELETE | yes | own, pending | own, pending | 403 |
+| `equipment/status/` POST (one or many with their costs, all or nothing) | yes | 403 | 403 | 403 |
 | `monitoring/` (fleet list) | all | scoped | 403 | 403 |
 | `monitoring/?item_id=` (latest snapshot) | yes | scoped | scoped, without process list and logged-in users | 403 |
 | `monitoring/history`, `uptime`, `analytics/*` | yes | scoped | 403 | 403 |
@@ -102,6 +111,17 @@ means filtered to my labs (Admin: everything).
 - **Incharges see their own reports, not every fault in their labs.** Their
   home page shows per-lab counts (open, stale, offline machines), which is
   enough to escalate; the detailed queue belongs to the assistant.
+- **Issues go to the assistant, requests go to the administrators.** Incharges
+  report what is broken or needed on lab machines as issues. An assistant who
+  cannot supply something forwards it, and an assistant's own request is
+  forwarded from the start; from then on only an administrator decides.
+- **Equipment requests are separate from lab resources.** They belong to a
+  person, not a machine, and wait for the management: Pending → Sent to
+  management → Approved or Rejected → Issued. A rejection needs a reason.
+- **Every request has a unit cost, 0 if nobody enters one.** The requester may
+  give an approximate cost; whoever supplies it can replace it with the final
+  one. The budget counts it as expected while the request is open, as spent
+  once it is Fulfilled or Issued, and not at all when it is refused.
 - **Incharges no longer have the Monitoring page or telemetry history.**
   Their machine page keeps current health and the report actions they use
   when scanning a QR code. Process lists and logged-in user names are removed

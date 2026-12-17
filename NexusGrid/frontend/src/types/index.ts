@@ -285,6 +285,7 @@ export interface ResourceCreateRequest {
   resource_name: string;
   description: string;
   quantity?: number;
+  cost?: number;
 }
 
 export interface ResourceStatusUpdateRequest {
@@ -312,6 +313,42 @@ export interface ContactRequest {
 
 export type ResourceStatus = 'Pending' | 'Fulfilled' | 'Denied';
 
+export type EquipmentCategory = 'Laptop' | 'Desktop' | 'Component' | 'Other';
+export type EquipmentStatus = 'Pending' | 'Submitted' | 'Approved' | 'Rejected' | 'Issued';
+
+/** What the requester fills in. */
+export interface EquipmentInput {
+  category: EquipmentCategory;
+  item_name: string;
+  quantity: number;
+  /** Unit cost: approximate until issued, then final. The API sends a decimal string. */
+  cost: string;
+  reason: string;
+  job_domain: string;
+  job_details: string;
+  configuration: string;
+  brand: string;
+  reference_url: string;
+}
+
+/** A desktop, laptop or component a staff member wants for official use. */
+export interface EquipmentRequest extends EquipmentInput {
+  id: number;
+  requested_by: number;
+  requested_by_username: string;
+  requested_by_role: string;
+  labs: string[];
+  /** item_name, or the category when no item was named. */
+  title: string;
+  /** cost × quantity */
+  line_total: number;
+  status: EquipmentStatus;
+  requested_at: string;
+  admin_note: string;
+  updated_by_username: string | null;
+  status_changed_at: string | null;
+}
+
 export interface ResourceRequest {
   resource_id: number;
   system_name: number;
@@ -323,8 +360,9 @@ export interface ResourceRequest {
   resource_name: string;
   description: string;
   quantity: number;
-  cost: number | null;
-  line_total: number | null;
+  /** Unit cost: approximate until fulfilled, then final. The API sends a decimal string. */
+  cost: string;
+  line_total: number;
   status: ResourceStatus;
   requested_at: string;
   provided?: {
@@ -332,6 +370,8 @@ export interface ResourceRequest {
     provided_by_username: string | null;
     provided_at: string;
   } | null;
+  /** Set when the decision is with the administrators. */
+  forwarded: { by_username: string | null; at: string; note: string } | null;
 }
 
 // ─── Notifications ────────────────────────────────────────────────────────────
@@ -341,6 +381,8 @@ export type NotificationRelatedTo =
   | 'fault_status_update'
   | 'resource_request'
   | 'resource_status_update'
+  | 'equipment_request'
+  | 'equipment_status_update'
   | 'admin_message'
   | 'system_alert'
   | 'layout_change';
@@ -548,11 +590,13 @@ export interface WorkRequest {
   lab_id: number | null;
   name: string;
   quantity: number;
+  cost: number;
   status: ResourceStatus;
   requested_at: string;
   age_days: number | null;
   requested_by: string;
   provided_at: string | null;
+  with_admin: boolean;
 }
 
 export interface OfflineMachine {
@@ -574,6 +618,10 @@ export interface AdminHome {
     offline: number;
     open_faults: number;
     pending_requests: number;
+    /** Lab requests that are with the administrators (part of pending_requests). */
+    forwarded_requests: number;
+    equipment_pending: number;
+    equipment_submitted: number;
   };
   labs_needing_attention: LabHealth[];
   stale_faults: WorkFault[];

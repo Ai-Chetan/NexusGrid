@@ -205,7 +205,7 @@ export default function MaintenanceSection() {
         <tbody>
           ${d.items.map((i) => `<tr><td>${esc(i.requested_at.slice(0, 10))}</td><td>${esc(i.resource_name)}</td><td>${esc(i.system_name)}</td><td>${esc(i.lab_name)}</td><td>${esc(i.requested_by)}</td><td>${esc(i.status)}</td><td class="num">${i.quantity}</td><td class="num">${money(i.unit_cost)}</td><td class="num">${money(i.line_total)}</td></tr>`).join('')}
         </tbody>
-        <tfoot><tr><td colspan="8">Subtotal — ${esc(d.department)}${d.items_without_cost ? ` (${d.items_without_cost} item(s) without cost excluded)` : ''}</td><td class="num">${d.subtotal.toFixed(2)}</td></tr></tfoot>
+        <tfoot><tr><td colspan="8">Subtotal — ${esc(d.department)}${d.items_without_cost ? ` (${d.items_without_cost} item(s) with no cost entered)` : ''}</td><td class="num">${d.subtotal.toFixed(2)}</td></tr></tfoot>
       </table>`).join('');
     const html = `<!doctype html><html><head><title>Replacement Cost Report</title><style>
       body{font-family:'Segoe UI',Helvetica,Arial,sans-serif;color:#0f172a;margin:40px;background:#fff;}
@@ -478,7 +478,7 @@ export default function MaintenanceSection() {
         <SectionCard
           icon={Printer}
           title="Replacement Cost Report"
-          subtitle="Resource requests grouped by department with cost tracking"
+          subtitle="Assistants' resource requests by department, and equipment for staff. Totals count what was supplied."
           actions={
             <>
               <button type="button" className="btn-secondary text-xs" onClick={printCostReport}>

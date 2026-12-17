@@ -1,6 +1,6 @@
 /**
- * Forms for filing and handling work: report a fault, raise a request,
- * update a fault's status, decide a request. Used by Home, Faults, Requests
+ * Forms for filing and handling work: report an issue (a fault or a need),
+ * update a fault's status, decide a request. Used by Home, Issues, Requests
  * and the Machine page so each action looks and behaves the same everywhere.
  */
 import { useMemo, useState } from 'react';
@@ -9,6 +9,8 @@ import { Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Modal from '@/components/common/Modal';
 import { apiError, faultsApi, layoutApi, resourcesApi } from '@/lib/api';
+import { useAbilities } from '@/lib/access';
+import { cn } from '@/lib/utils';
 import type { FaultStatus, ResourceStatus, SimpleSystem } from '@/types';
 
 export const FAULT_STATUSES: { value: FaultStatus; label: string }[] = [
@@ -75,110 +77,152 @@ function MachinePicker({ value, onChange }: { value: number | ''; onChange: (id:
   );
 }
 
-export function ReportFaultModal({ open, onClose, system, showRisk }: {
-  open: boolean;
-  onClose: () => void;
-  /** Fixed machine (from the Machine page or a scanned code). */
-  system?: { id: number; host_name: string } | null;
-  /** Assistants set risk; incharges report and the assistant assesses. */
-  showRisk: boolean;
-}) {
+type FixedSystem = { id: number; host_name: string } | null;
+
+function FaultForm({ systemId, showRisk, onClose }: { systemId: number | ''; showRisk: boolean; onClose: () => void }) {
   const qc = useQueryClient();
-  const [systemId, setSystemId] = useState<number | ''>('');
   const [faultType, setFaultType] = useState('Hardware');
   const [risk, setRisk] = useState(3);
   const [description, setDescription] = useState('');
-  const target = system?.id ?? systemId;
-  const reset = () => { setSystemId(''); setDescription(''); setFaultType('Hardware'); setRisk(3); };
+  const length = description.trim().length;
   const mutation = useMutation({
     mutationFn: () => faultsApi.create({
-      system_id: Number(target), fault_type: faultType, description: description.trim(),
+      system_id: Number(systemId), fault_type: faultType, description: description.trim(),
       ...(showRisk ? { risk_factor: risk } : {}),
     }),
-    onSuccess: () => { invalidateWork(qc); toast.success('Fault reported'); reset(); onClose(); },
+    onSuccess: () => { invalidateWork(qc); toast.success('Fault reported'); onClose(); },
     onError: (e) => toast.error(apiError(e, 'Could not report the fault')),
   });
   return (
-    <Modal open={open} onClose={onClose} title={system ? `Report a fault · ${system.host_name}` : 'Report a fault'} size="lg">
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
-        {!system && <MachinePicker value={systemId} onChange={setSystemId} />}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label className="label" htmlFor="fault-type">Type</label>
+          <select id="fault-type" className="input" value={faultType} onChange={(e) => setFaultType(e.target.value)}>
+            <option>Hardware</option><option>Software</option><option>Network</option>
+          </select>
+        </div>
+        {showRisk && (
           <div>
-            <label className="label" htmlFor="fault-type">Type</label>
-            <select id="fault-type" className="input" value={faultType} onChange={(e) => setFaultType(e.target.value)}>
-              <option>Hardware</option><option>Software</option><option>Network</option>
+            <label className="label" htmlFor="fault-risk">Risk</label>
+            <select id="fault-risk" className="input" value={risk} onChange={(e) => setRisk(Number(e.target.value))}>
+              {[1, 2, 3, 4, 5].map((r) => <option key={r} value={r}>{RISK_LABELS[r]}</option>)}
             </select>
           </div>
-          {showRisk && (
-            <div>
-              <label className="label" htmlFor="fault-risk">Risk</label>
-              <select id="fault-risk" className="input" value={risk} onChange={(e) => setRisk(Number(e.target.value))}>
-                {[1, 2, 3, 4, 5].map((r) => <option key={r} value={r}>{RISK_LABELS[r]}</option>)}
-              </select>
-            </div>
-          )}
-        </div>
-        <div>
-          <label className="label" htmlFor="fault-desc">What is wrong?</label>
-          <textarea id="fault-desc" className="input resize-none" rows={4} value={description} onChange={(e) => setDescription(e.target.value)}
-            placeholder="What you saw, when it started, what you tried" />
-          {description.trim().length > 0 && description.trim().length < 10 && <p className="mt-1 text-xs text-amber-600">A little more detail, please (10+ characters).</p>}
-        </div>
-        <div className="flex gap-2">
-          <button type="button" className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn-danger flex-1" disabled={!target || description.trim().length < 10 || mutation.isPending}>
-            {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Report fault'}
-          </button>
-        </div>
-      </form>
-    </Modal>
+        )}
+      </div>
+      <div>
+        <label className="label" htmlFor="fault-desc">What is wrong?</label>
+        <textarea id="fault-desc" className="input resize-none" rows={4} value={description} onChange={(e) => setDescription(e.target.value)}
+          placeholder="What you saw, when it started, what you tried" />
+        {length > 0 && length < 10 && <p className="mt-1 text-xs text-amber-600">A little more detail, please (10+ characters).</p>}
+      </div>
+      <div className="flex gap-2">
+        <button type="button" className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
+        <button type="submit" className="btn-danger flex-1" disabled={!systemId || length < 10 || mutation.isPending}>
+          {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Report fault'}
+        </button>
+      </div>
+    </form>
   );
 }
 
-export function RaiseRequestModal({ open, onClose, system }: {
-  open: boolean;
-  onClose: () => void;
-  system?: { id: number; host_name: string } | null;
-}) {
+function ResourceForm({ systemId, onClose }: { systemId: number | ''; onClose: () => void }) {
   const qc = useQueryClient();
-  const [systemId, setSystemId] = useState<number | ''>('');
   const [name, setName] = useState('');
   const [quantity, setQuantity] = useState(1);
+  const [cost, setCost] = useState('');
   const [description, setDescription] = useState('');
-  const target = system?.id ?? systemId;
   const mutation = useMutation({
-    mutationFn: () => resourcesApi.create({ system_id: Number(target), resource_name: name.trim(), description: description.trim(), quantity }),
-    onSuccess: () => {
-      invalidateWork(qc); toast.success('Request raised');
-      setSystemId(''); setName(''); setQuantity(1); setDescription(''); onClose();
-    },
+    mutationFn: () => resourcesApi.create({ system_id: Number(systemId), resource_name: name.trim(), description: description.trim(), quantity, cost: Number(cost) }),
+    onSuccess: () => { invalidateWork(qc); toast.success('Request raised'); onClose(); },
     onError: (e) => toast.error(apiError(e, 'Could not raise the request')),
   });
   return (
-    <Modal open={open} onClose={onClose} title={system ? `Request a resource · ${system.host_name}` : 'Request a resource'} size="lg">
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
-        {!system && <MachinePicker value={systemId} onChange={setSystemId} />}
-        <div className="grid grid-cols-3 gap-3">
-          <div className="col-span-2">
-            <label className="label" htmlFor="req-name">What is needed</label>
-            <input id="req-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. 8 GB RAM, keyboard" />
-          </div>
-          <div>
-            <label className="label" htmlFor="req-qty">Quantity</label>
-            <input id="req-qty" type="number" min={1} className="input" value={quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} />
-          </div>
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="col-span-2">
+          <label className="label" htmlFor="req-name">What is needed</label>
+          <input id="req-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. 8 GB RAM, keyboard" />
         </div>
         <div>
-          <label className="label" htmlFor="req-desc">Why</label>
-          <textarea id="req-desc" className="input resize-none" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+          <label className="label" htmlFor="req-qty">Quantity</label>
+          <input id="req-qty" type="number" min={1} className="input" value={quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} />
         </div>
-        <div className="flex gap-2">
-          <button type="button" className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn-primary flex-1" disabled={!target || !name.trim() || !description.trim() || mutation.isPending}>
-            {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Raise request'}
-          </button>
+        <div>
+          <label className="label" htmlFor="req-cost">Approx. ₹ each</label>
+          <input id="req-cost" type="number" min={0} step="0.01" className="input" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0" />
         </div>
-      </form>
+      </div>
+      <div>
+        <label className="label" htmlFor="req-desc">Why</label>
+        <textarea id="req-desc" className="input resize-none" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+      </div>
+      <div className="flex gap-2">
+        <button type="button" className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
+        <button type="submit" className="btn-primary flex-1" disabled={!systemId || !name.trim() || !description.trim() || mutation.isPending}>
+          {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Raise request'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export type IssueKind = 'fault' | 'resource';
+
+const ISSUE_KINDS = [
+  { id: 'fault', label: 'Something is broken', hint: 'A fault to be fixed' },
+  { id: 'resource', label: 'Something is needed', hint: 'A part or supply for a machine' },
+] as const;
+
+function IssueForms({ kind: fixedKind, startWith, system, showRisk, onClose }: {
+  kind?: IssueKind; startWith: IssueKind; system?: FixedSystem; showRisk: boolean; onClose: () => void;
+}) {
+  const [chosen, setChosen] = useState<IssueKind>(startWith);
+  const [picked, setPicked] = useState<number | ''>('');
+  const kind = fixedKind ?? chosen;
+  const systemId = system?.id ?? picked;
+  return (
+    <div className="space-y-4">
+      {!fixedKind && (
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="Kind of issue">
+          {ISSUE_KINDS.map((k) => (
+            <button key={k.id} type="button" aria-pressed={kind === k.id} onClick={() => setChosen(k.id)}
+              className={cn('text-left rounded-lg border px-3 py-2 transition-colors', kind === k.id
+                ? 'border-brand-600 ring-1 ring-brand-600'
+                : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600')}>
+              <span className="block text-sm font-medium text-slate-800 dark:text-slate-100">{k.label}</span>
+              <span className="block text-xs text-slate-500">{k.hint}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {!system && <MachinePicker value={picked} onChange={setPicked} />}
+      {kind === 'fault'
+        ? <FaultForm systemId={systemId} showRisk={showRisk} onClose={onClose} />
+        : <ResourceForm systemId={systemId} onClose={onClose} />}
+    </div>
+  );
+}
+
+/**
+ * Report something about a lab machine. Without `kind` the user first picks
+ * broken or needed (Lab Incharge); both go to the lab's assistant.
+ */
+export function ReportIssueModal({ open, onClose, system, kind, startWith = 'fault', showRisk = false }: {
+  open: boolean;
+  onClose: () => void;
+  /** Fixed machine (from the Machine page or a scanned code). */
+  system?: FixedSystem;
+  kind?: IssueKind;
+  startWith?: IssueKind;
+  /** Assistants set risk; incharges report and the assistant assesses. */
+  showRisk?: boolean;
+}) {
+  const title = kind === 'fault' ? 'Report a fault' : kind === 'resource' ? 'Request a resource' : 'Report an issue';
+  return (
+    <Modal open={open} onClose={onClose} title={system ? `${title} · ${system.host_name}` : title} size="lg">
+      <IssueForms kind={kind} startWith={startWith} system={system} showRisk={showRisk} onClose={onClose} />
     </Modal>
   );
 }
@@ -234,26 +278,28 @@ export function FaultStatusModal({ fault, onClose }: { fault: FaultLike | null; 
   );
 }
 
-export interface RequestLike { id: number; name: string; host: string; status: ResourceStatus; quantity: number; cost?: number | null }
+export interface RequestLike { id: number; name: string; host: string; status: ResourceStatus; quantity: number; cost: number; forwarded?: boolean }
 
-/** Admin / Lab Assistant: fulfil, deny or reopen a request (cost is recorded on fulfil). */
+/** Admin / Lab Assistant: fulfil, deny or reopen a request (cost is recorded on fulfil). An assistant can also pass it on. */
 export function RequestStatusModal({ request, onClose }: { request: RequestLike | null; onClose: () => void }) {
   const qc = useQueryClient();
-  const [status, setStatus] = useState<ResourceStatus | ''>('');
+  const { isAssistant } = useAbilities();
+  const [status, setStatus] = useState<ResourceStatus | 'forward' | ''>('');
   const [summary, setSummary] = useState('');
   const [quantity, setQuantity] = useState<number | null>(null);
-  const [cost, setCost] = useState('');
+  const [cost, setCost] = useState<string | null>(null);   // null = keep the requester's figure
   const next = request ? REQUEST_NEXT[request.status] : [];
+  const canForward = isAssistant && request?.status === 'Pending' && !request.forwarded;
   const chosen = status || next[0] || '';
-  const close = () => { setStatus(''); setSummary(''); setQuantity(null); setCost(''); onClose(); };
+  const close = () => { setStatus(''); setSummary(''); setQuantity(null); setCost(null); onClose(); };
   const mutation = useMutation({
-    mutationFn: () => resourcesApi.update(request!.id, {
+    mutationFn: (): Promise<unknown> => chosen === 'forward' ? resourcesApi.forward(request!.id, summary.trim()) : resourcesApi.update(request!.id, {
       status: chosen,
       ...(chosen === 'Fulfilled' ? {
-        provision_summary: summary.trim(), quantity: quantity ?? request!.quantity, cost: cost === '' ? null : Number(cost),
+        provision_summary: summary.trim(), quantity: quantity ?? request!.quantity, cost: Number(cost ?? request!.cost),
       } : {}),
     }),
-    onSuccess: () => { invalidateWork(qc); toast.success('Request updated'); close(); },
+    onSuccess: () => { invalidateWork(qc); toast.success(chosen === 'forward' ? 'Sent to the administrators' : 'Request updated'); close(); },
     onError: (e) => toast.error(apiError(e, 'Could not update the request')),
   });
   if (!request) return null;
@@ -262,10 +308,17 @@ export function RequestStatusModal({ request, onClose }: { request: RequestLike 
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div>
           <label className="label" htmlFor="rs-status">Decision</label>
-          <select id="rs-status" className="input" value={chosen} onChange={(e) => setStatus(e.target.value as ResourceStatus)}>
+          <select id="rs-status" className="input" value={chosen} onChange={(e) => setStatus(e.target.value as ResourceStatus | 'forward')}>
             {next.map((s) => <option key={s} value={s}>{s}</option>)}
+            {canForward && <option value="forward">Forward to the administrators</option>}
           </select>
         </div>
+        {chosen === 'forward' && (
+          <div>
+            <label className="label" htmlFor="rs-note">Note for the administrators (optional)</label>
+            <textarea id="rs-note" className="input resize-none" rows={3} value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="e.g. not in stock, needs to be bought" />
+          </div>
+        )}
         {chosen === 'Fulfilled' && (
           <>
             <div className="grid grid-cols-2 gap-3">
@@ -274,8 +327,8 @@ export function RequestStatusModal({ request, onClose }: { request: RequestLike 
                 <input id="rs-qty" type="number" min={1} className="input" value={quantity ?? request.quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} />
               </div>
               <div>
-                <label className="label" htmlFor="rs-cost">Unit cost (₹)</label>
-                <input id="rs-cost" type="number" min={0} step="0.01" className="input" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0.00" />
+                <label className="label" htmlFor="rs-cost">Final unit cost (₹)</label>
+                <input id="rs-cost" type="number" min={0} step="0.01" className="input" value={cost ?? (request.cost || '')} onChange={(e) => setCost(e.target.value)} placeholder="0" />
               </div>
             </div>
             <div>

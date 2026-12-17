@@ -4,7 +4,7 @@ import type {
   ContactRequest, FaultCreateRequest, FaultStatusUpdateRequest, HomePayload, Lab, LabAssignment,
   LayoutItemCreateRequest, LayoutItemUpdateRequest, LayoutTreeNode, LayoutView, ListResponse, MaintenancePlan,
   MaintenancePlanInput, MeResponse,
-  ResourceCreateRequest, ResourceStatusUpdateRequest, SimpleSystem, UserUpdateRequest,
+  ResourceCreateRequest, ResourceStatusUpdateRequest, EquipmentInput, EquipmentStatus, SimpleSystem, UserUpdateRequest,
 } from '@/types';
 
 const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim();
@@ -126,6 +126,17 @@ export const resourcesApi = {
   create: (data: ResourceCreateRequest) => apiClient.post('/resources/', data),
   update: (id: number, data: ResourceStatusUpdateRequest) => apiClient.patch(`/resources/${id}/`, data),
   delete: (id: number) => apiClient.delete(`/resources/${id}/`),
+  forward: (id: number, note: string) => apiClient.post(`/resources/${id}/forward/`, { note }),
+};
+
+export const equipmentApi = {
+  list: (params?: Record<string, unknown>, signal?: AbortSignal) => apiClient.get('/equipment/', { params, signal }),
+  create: (data: EquipmentInput) => apiClient.post('/equipment/', data),
+  update: (id: number, data: EquipmentInput) => apiClient.patch(`/equipment/${id}/`, data),
+  delete: (id: number) => apiClient.delete(`/equipment/${id}/`),
+  /** costs: unit cost by request id; requests left out keep theirs. */
+  setStatus: (ids: number[], status: EquipmentStatus, note: string, costs: Record<number, string>) =>
+    apiClient.post('/equipment/status/', { ids, status, note, costs }),
 };
 
 // ─── Reports ──────────────────────────────────────────────────────────────────

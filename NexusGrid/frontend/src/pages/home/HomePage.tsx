@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity, AlertTriangle, Building2, CalendarCheck, Clock, Hourglass, IndianRupee, ListChecks, Package, PlusCircle, RefreshCw,
+  Activity, AlertTriangle, Building2, CalendarCheck, Clock, Hourglass, IndianRupee, Laptop, ListChecks, Package, PlusCircle, RefreshCw,
   ShieldOff, UserCog, UserPlus, Users, WifiOff,
 } from 'lucide-react';
 import { homeApi } from '@/lib/api';
@@ -14,7 +14,7 @@ import StatusBadge from '@/components/common/StatusBadge';
 import { HEALTH_STYLE, HealthBar, Ring } from '@/components/common/viz';
 import { Age, Empty, MachineLink, ReasonChip, RiskBadge, Section, Stat } from '@/components/work/bits';
 import {
-  FaultStatusModal, RaiseRequestModal, ReportFaultModal, RequestStatusModal,
+  FaultStatusModal, ReportIssueModal, RequestStatusModal,
   type FaultLike, type RequestLike,
 } from '@/components/work/WorkModals';
 import type { AdminHome, AssistantHome, HomePayload, InchargeHome, LabHealth } from '@/types';
@@ -122,7 +122,7 @@ function AdminView({ data }: { data: AdminHome }) {
   const { totals, unassigned_work: unassigned, waiting_accounts: waiting, spending } = data;
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
         <Stat icon={Building2} label="Labs needing attention" value={totals.labs_needing_attention} sub={`of ${totals.labs} labs in the estate`}
           tone={totals.labs_needing_attention ? 'warn' : 'good'} />
         <Stat icon={Hourglass} label="Work nobody can progress" value={unassigned.faults + unassigned.requests}
@@ -131,7 +131,11 @@ function AdminView({ data }: { data: AdminHome }) {
         <Stat icon={UserPlus} label="Waiting for access" value={waiting.count} sub="accounts with no role yet" tone={waiting.count ? 'warn' : 'default'}
           to="/app/people?role=No%20Roles" />
         <Stat icon={IndianRupee} label="Spent this month" value={rupees(spending.this_month)}
-          sub={`${rupees(spending.last_month)} last month · ${spending.pending_requests} requests to decide`} to="/app/requests?status=Pending" />
+          sub={`${rupees(spending.last_month)} last month`} to="/app/reports" />
+        <Stat icon={Laptop} label="Requests for you" value={totals.equipment_pending + totals.forwarded_requests}
+          sub={`${totals.equipment_pending} equipment · ${totals.forwarded_requests} for labs · ${totals.equipment_submitted} with management`}
+          tone={totals.equipment_pending + totals.forwarded_requests ? 'warn' : 'good'}
+          to={totals.equipment_pending || !totals.forwarded_requests ? '/app/requests' : '/app/requests?tab=lab'} />
       </div>
 
       <Section title="Labs needing attention" count={data.labs_needing_attention.length} icon={Building2} tone="amber">
@@ -165,7 +169,7 @@ function AdminView({ data }: { data: AdminHome }) {
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         <Section title={`Faults open more than ${data.stale_after_days} days`} count={data.stale_faults.length} icon={AlertTriangle} tone="red"
-          action={<Link to="/app/faults?status=open&sort=oldest" className="text-xs font-medium text-brand-600">All open faults</Link>}>
+          action={<Link to="/app/issues?status=open&sort=oldest" className="text-xs font-medium text-brand-600">All open faults</Link>}>
           {data.stale_faults.length === 0 ? <Empty>No stale faults.</Empty> : data.stale_faults.map((f) => (
             <div key={f.id} className={cn('tbl-row', FAULT_COLS)}>
               <RiskBadge risk={f.risk} />
@@ -179,7 +183,7 @@ function AdminView({ data }: { data: AdminHome }) {
           ))}
         </Section>
         <Section title={`Requests waiting more than ${data.stale_after_days} days`} count={data.stale_requests.length} icon={Package} tone="sky"
-          action={<Link to="/app/requests?status=Pending&sort=oldest" className="text-xs font-medium text-brand-600">All pending</Link>}>
+          action={<Link to="/app/issues?tab=needs" className="text-xs font-medium text-brand-600">All pending</Link>}>
           {data.stale_requests.length === 0 ? <Empty>No stale requests.</Empty> : data.stale_requests.map((r) => (
             <div key={r.id} className={cn('tbl-row', REQ_COLS)}>
               <div className="min-w-0 flex-1">
@@ -187,7 +191,7 @@ function AdminView({ data }: { data: AdminHome }) {
                 <p className="text-xs text-slate-500 truncate"><MachineLink itemId={r.item_id}>{r.host}</MachineLink> · {r.lab ?? 'No lab'} · {r.requested_by}</p>
               </div>
               <span className="text-right"><Age days={r.age_days} staleAfter={data.stale_after_days} /></span>
-              <Link to={`/app/requests?highlight=${r.id}`} className="btn-secondary !py-1 !px-2.5 text-xs justify-self-end">Decide</Link>
+              <Link to={r.with_admin ? `/app/requests?tab=lab&highlight=${r.id}` : `/app/issues?tab=needs&highlight=${r.id}`} className="btn-secondary !py-1 !px-2.5 text-xs justify-self-end">Decide</Link>
             </div>
           ))}
         </Section>
@@ -220,8 +224,8 @@ function AssistantView({ data }: { data: AssistantHome }) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <Stat icon={AlertTriangle} label="Open faults" value={data.faults.count} sub={`${critical} high or critical risk`} tone={critical ? 'bad' : data.faults.count ? 'warn' : 'good'} to="/app/faults?status=open&sort=risk" />
-        <Stat icon={Package} label="Requests to decide" value={data.requests.count} sub="oldest first below" tone={data.requests.count ? 'warn' : 'good'} to="/app/requests?status=Pending" />
+        <Stat icon={AlertTriangle} label="Open faults" value={data.faults.count} sub={`${critical} high or critical risk`} tone={critical ? 'bad' : data.faults.count ? 'warn' : 'good'} to="/app/issues?status=open&sort=risk" />
+        <Stat icon={Package} label="Requests to decide" value={data.requests.count} sub="oldest first below" tone={data.requests.count ? 'warn' : 'good'} to="/app/issues?tab=needs" />
         <Stat icon={WifiOff} label="Machines not reporting" value={data.offline.count} sub="agent stopped sending" tone={data.offline.count ? 'warn' : 'good'} to="/app/machines" />
         <Stat icon={CalendarCheck} label="Maintenance checks due" value={data.maintenance.open}
           sub={data.maintenance.due_soon ? `${data.maintenance.due_soon} due within 3 days` : 'none due in the next 3 days'}
@@ -234,7 +238,7 @@ function AssistantView({ data }: { data: AssistantHome }) {
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <Section title="Open faults, most urgent first" count={data.faults.count} className="xl:col-span-2" icon={ListChecks} tone="red"
-          action={<Link to="/app/faults?status=open&sort=risk" className="text-xs font-medium text-brand-600">All</Link>}>
+          action={<Link to="/app/issues?status=open&sort=risk" className="text-xs font-medium text-brand-600">All</Link>}>
           {data.faults.items.length === 0 ? <Empty>No open faults in your labs.</Empty> : (
             <div className="max-h-[560px] overflow-y-auto">
               {data.faults.items.map((f) => (
@@ -273,7 +277,7 @@ function AssistantView({ data }: { data: AssistantHome }) {
       </div>
 
       <Section title="Pending requests, oldest first" count={data.requests.count} icon={Package} tone="sky"
-        action={<Link to="/app/requests?status=Pending" className="text-xs font-medium text-brand-600">All</Link>}>
+        action={<Link to="/app/issues?tab=needs" className="text-xs font-medium text-brand-600">All</Link>}>
         {data.requests.items.length === 0 ? <Empty>No pending requests.</Empty> : data.requests.items.map((r) => (
           <div key={r.id} className={cn('tbl-row', REQ_COLS)}>
             <div className="min-w-0 flex-1">
@@ -282,7 +286,7 @@ function AssistantView({ data }: { data: AssistantHome }) {
             </div>
             <span className="text-right"><Age days={r.age_days} staleAfter={data.stale_after_days} /></span>
             <button className="btn-secondary !py-1 !px-2.5 text-xs justify-self-end"
-              onClick={() => setRequestTarget({ id: r.id, name: r.name, host: r.host, status: r.status, quantity: r.quantity })}>Decide</button>
+              onClick={() => setRequestTarget({ id: r.id, name: r.name, host: r.host, status: r.status, quantity: r.quantity, cost: r.cost })}>Decide</button>
           </div>
         ))}
       </Section>
@@ -296,8 +300,8 @@ function AssistantView({ data }: { data: AssistantHome }) {
 
       <FaultStatusModal fault={faultTarget} onClose={() => setFaultTarget(null)} />
       <RequestStatusModal request={requestTarget} onClose={() => setRequestTarget(null)} />
-      <ReportFaultModal open={reportOpen} onClose={() => setReportOpen(false)} showRisk />
-      <RaiseRequestModal open={raiseOpen} onClose={() => setRaiseOpen(false)} />
+      <ReportIssueModal kind="fault" open={reportOpen} onClose={() => setReportOpen(false)} showRisk />
+      <ReportIssueModal kind="resource" open={raiseOpen} onClose={() => setRaiseOpen(false)} />
     </div>
   );
 }
@@ -306,7 +310,6 @@ function AssistantView({ data }: { data: AssistantHome }) {
 
 function InchargeView({ data }: { data: InchargeHome }) {
   const [reportOpen, setReportOpen] = useState(false);
-  const [raiseOpen, setRaiseOpen] = useState(false);
   if (data.labs.length === 0) return <NoLabsNotice />;
   const machines = data.labs.reduce((a, l) => a + l.systems, 0);
   const down = data.labs.reduce((a, l) => a + l.offline + l.non_functional, 0);
@@ -315,18 +318,18 @@ function InchargeView({ data }: { data: InchargeHome }) {
     <div className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Stat icon={Activity} label="Machines down" value={down} sub={`of ${machines} in your labs`} tone={down ? 'warn' : 'good'} />
-        <Stat icon={AlertTriangle} label="My open faults" value={openMine} sub="reported by you, not yet resolved" tone={openMine ? 'warn' : 'good'} to="/app/faults" />
-        <Stat icon={Package} label="My pending requests" value={data.my_requests.filter((r) => r.status === 'Pending').length} sub="waiting for a decision" to="/app/requests" />
+        <Stat icon={AlertTriangle} label="My open faults" value={openMine} sub="reported by you, not yet resolved" tone={openMine ? 'warn' : 'good'} to="/app/issues" />
+        <Stat icon={Package} label="My open needs" value={data.my_requests.filter((r) => r.status === 'Pending').length} sub="things you asked for in your labs" to="/app/issues?tab=needs" />
       </div>
       <div className="flex flex-wrap gap-2">
-        <button className="btn-danger" onClick={() => setReportOpen(true)}><AlertTriangle className="w-4 h-4" /> Report fault</button>
-        <button className="btn-secondary" onClick={() => setRaiseOpen(true)}><PlusCircle className="w-4 h-4" /> Request resource</button>
+        <button className="btn-danger" onClick={() => setReportOpen(true)}><AlertTriangle className="w-4 h-4" /> Report an issue</button>
+        <Link className="btn-secondary" to="/app/requests"><Laptop className="w-4 h-4" /> Equipment for me</Link>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {data.labs.map((lab) => <LabHealthCard key={lab.id} lab={lab} staleAfter={data.stale_after_days} />)}
       </div>
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <Section title="Faults I reported" count={data.my_faults.length} icon={AlertTriangle} tone="red" action={<Link to="/app/faults" className="text-xs font-medium text-brand-600">All</Link>}>
+        <Section title="Faults I reported" count={data.my_faults.length} icon={AlertTriangle} tone="red" action={<Link to="/app/issues" className="text-xs font-medium text-brand-600">All</Link>}>
           {data.my_faults.length === 0 ? <Empty>Nothing reported recently.</Empty> : data.my_faults.map((f) => (
             <div key={f.id} className="tbl-row md:grid-cols-[minmax(0,1fr)_124px_96px]">
               <div className="min-w-0 flex-1">
@@ -338,7 +341,7 @@ function InchargeView({ data }: { data: InchargeHome }) {
             </div>
           ))}
         </Section>
-        <Section title="Requests I raised" count={data.my_requests.length} icon={Package} tone="sky" action={<Link to="/app/requests" className="text-xs font-medium text-brand-600">All</Link>}>
+        <Section title="Needed in my labs" count={data.my_requests.length} icon={Package} tone="sky" action={<Link to="/app/issues?tab=needs" className="text-xs font-medium text-brand-600">All</Link>}>
           {data.my_requests.length === 0 ? <Empty>Nothing requested recently.</Empty> : data.my_requests.map((r) => (
             <div key={r.id} className="tbl-row md:grid-cols-[minmax(0,1fr)_110px_96px]">
               <div className="min-w-0 flex-1">
@@ -351,8 +354,7 @@ function InchargeView({ data }: { data: InchargeHome }) {
           ))}
         </Section>
       </div>
-      <ReportFaultModal open={reportOpen} onClose={() => setReportOpen(false)} showRisk={false} />
-      <RaiseRequestModal open={raiseOpen} onClose={() => setRaiseOpen(false)} />
+      <ReportIssueModal open={reportOpen} onClose={() => setReportOpen(false)} />
     </div>
   );
 }

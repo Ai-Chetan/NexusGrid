@@ -87,7 +87,8 @@ The main API prefix is `api/v1/`.
 - Home: `home/` returns one role-specific payload (admin attention view, assistant work queue, incharge lab health).
 - Layout: `layout/view/` (one call per level), items, `items/bulk/` (atomic quick build/paste and staged saves), breadcrumbs, systems (complete list, plus `systems/lookup/` for QR codes), labs.
 - Faults: list and detail views.
-- Resources: list and detail views.
+- Resources: list (`?queue=issues` or `?queue=admin`), detail, and `resources/:id/forward/`.
+- Equipment: list (with per-status counts), detail, and `equipment/status/` for one or many requests.
 - Reports: reports, maintenance summary, replacement costs, PC status.
 - Admin: staff activity, task sheet, budget summary.
 - Monitoring: current monitoring view, history, uptime, analytics, config.
@@ -103,8 +104,10 @@ The agent code is in `monitoring/script.py`.
 
 - It collects system telemetry with `psutil`.
 - It includes CPU, memory, disk, network, process, uptime, and GPU data when available.
-- It posts data to the ingest endpoint with the `X-Agent-Token` header taken from the host's `NEXUSGRID_AGENT_TOKEN` environment variable.
-- It can be distributed through the downloadable agent and installer endpoints (token or staff session required). Installers verify a pinned SHA-256 of `script.py` (`NEXUSGRID_SCRIPT_SHA256`); update the pin in both installers for every reviewed agent release.
+- It posts data to the ingest endpoint with the `X-Agent-Token` header taken from `NEXUSGRID_AGENT_TOKEN` in the environment, or from the `nexusgrid_config.bat` the Windows installer writes (`nexusgrid_agent.env` on Linux). The installers refuse to continue without a token.
+- It can be distributed through the downloadable agent and installer endpoints (token or staff session required). Installers verify a pinned SHA-256 of `script.py` (`NEXUSGRID_SCRIPT_SHA256`); update the pin in both installers for every reviewed agent release (`test_agent.py` fails if they differ). A download that does not match is discarded.
+- It reports once a minute. A lock file allows one reporting loop per install folder.
+- Enrolled machines do not update themselves: re-run the new installer on them. The agent must never download or run other code.
 
 ## Data Model Highlights
 
@@ -118,13 +121,14 @@ The agent code is in `monitoring/script.py`.
 - `monitoring.SystemInfo` stores historical telemetry snapshots.
 - `monitoring.SystemCurrent` stores the latest known state for each host.
 - `faults.FaultReport` stores issue reports and resolution details.
-- `resources.ResourceRequest` stores request and provisioning workflow data.
+- `resources.ResourceRequest` stores request and provisioning workflow data; `forwarded_at` means the decision is with the administrators.
+- `resources.EquipmentRequest` stores equipment staff want for their own official use.
 - `api_v1.Notification` stores user notifications and system/admin alerts.
 
 ## Frontend Routes
 
 - Public: landing, login (with forgot password).
-- Signed-in app (`/app`): home, layout, machine detail, faults, requests, machines (Administrator/Lab Assistant), reports (Administrator/Lab Assistant), people & access (Administrator), settings (Administrator), profile. No Roles accounts see a waiting-for-access screen and their profile only.
+- Signed-in app (`/app`): home, layout, machine detail, issues, requests, machines (Administrator/Lab Assistant), reports (Administrator/Lab Assistant), people & access (Administrator), settings (Administrator), profile. No Roles accounts see a waiting-for-access screen and their profile only.
 - Role-gated routes are enforced in the client router, and the backend independently enforces roles and lab assignments on every endpoint.
 
 ## Development Notes
@@ -135,7 +139,7 @@ The agent code is in `monitoring/script.py`.
 - `monitoring` includes the ingest and status endpoints used by remote hosts.
 - Many list views rely on query annotations, prefetching, and cached queries, so preserve those patterns when extending endpoints.
 - Regression tests live in `api_v1/tests.py` (`python manage.py test api_v1`); CI (`.github/workflows/ci.yml`) runs Django checks, migration-drift check, backend tests, and frontend typecheck/lint/build on every push/PR.
-- `seed_dummy_data` is destructive by design: it **empties every table** (all but `django_migrations`, `django_content_type`, `auth_permission`) and seeds a year of demo data: accounts for every role (including ChetanAdmin, ChetanIncharge and ChetanAssistant), two buildings with ten labs, faults with fixes, Incharge ratings and complaints, resource requests, scheduled maintenance, monitoring snapshots and notifications. It requires `--confirm` plus the `SEED_DEMO_PASSWORD` environment variable, which becomes every account's password. Never run it against a real database.
+- `seed_dummy_data` is destructive by design: it **empties every table** (all but `django_migrations`, `django_content_type`, `auth_permission`) and seeds a year of demo data: accounts for every role (including ChetanAdmin, ChetanIncharge and ChetanAssistant), two buildings with ten labs, faults with fixes, Incharge ratings and complaints, resource and equipment requests, scheduled maintenance, monitoring snapshots and notifications. It requires `--confirm` plus the `SEED_DEMO_PASSWORD` environment variable, which becomes every account's password. Never run it against a real database.
   ```
   SEED_DEMO_PASSWORD=... python manage.py seed_dummy_data --confirm
   ```

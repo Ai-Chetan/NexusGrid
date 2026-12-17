@@ -29,6 +29,10 @@ const STATUS_COLORS: Record<string, [number, number, number]> = {
   Pending: AMBER,
   Fulfilled: EMERALD,
   Denied: RED,
+  Approved: EMERALD,
+  Issued: EMERALD,
+  Rejected: RED,
+  'Sent to management': CYAN,
   online: EMERALD,
   offline: RED,
 };
@@ -47,6 +51,8 @@ export interface PdfTable {
   columns: PdfColumn[];
   rows: Array<Record<string, string | number>>;
   footer?: Record<string, string | number>;
+  /** Show the full text of every cell (rows grow) instead of one clipped line. */
+  wrap?: boolean;
 }
 
 export interface PdfStatCard {
@@ -57,6 +63,7 @@ export interface PdfStatCard {
 }
 
 export interface PdfReportOptions {
+  orientation?: 'portrait' | 'landscape';
   title: string;
   subtitle?: string;
   meta?: string[];
@@ -65,9 +72,9 @@ export interface PdfReportOptions {
   fileName: string;
 }
 
-const PAGE = { w: 595.28, h: 841.89 };
+const A4 = { w: 595.28, h: 841.89 };
 const M = 42;
-const CONTENT_W = PAGE.w - M * 2;
+const LINE_H = 10.5;
 
 const STAT_COLORS: Record<string, [number, number, number]> = {
   blue: BLUE,
@@ -80,7 +87,10 @@ const STAT_COLORS: Record<string, [number, number, number]> = {
 };
 
 export function generatePdfReport(opts: PdfReportOptions) {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const orientation = opts.orientation ?? 'portrait';
+  const PAGE = orientation === 'landscape' ? { w: A4.h, h: A4.w } : A4;
+  const CONTENT_W = PAGE.w - M * 2;
+  const doc = new jsPDF({ orientation, unit: 'pt', format: 'a4' });
   const generatedAt = new Date().toLocaleString('en-IN', {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -258,7 +268,7 @@ export function generatePdfReport(opts: PdfReportOptions) {
 
   const drawRow = (
     cols: PdfColumn[], widths: number[], row: Record<string, string | number>,
-    rowOpts: { bold?: boolean; fill?: [number, number, number]; height: number },
+    rowOpts: { bold?: boolean; fill?: [number, number, number]; height: number; wrap?: boolean },
   ) => {
     if (rowOpts.fill) {
       setFill(rowOpts.fill);
@@ -276,10 +286,11 @@ export function generatePdfReport(opts: PdfReportOptions) {
         setText(rowOpts.bold ? NAVY : [51, 65, 85]);
         doc.setFont('helvetica', rowOpts.bold ? 'bold' : 'normal');
         doc.setFontSize(8.5);
-        const clipped = doc.splitTextToSize(text, w - 10)[0] ?? '';
+        const lines: string[] = doc.splitTextToSize(text, w - 10);
         const align = c.align ?? 'left';
         const tx = align === 'right' ? x + w - 5 : align === 'center' ? x + w / 2 : x + 5;
-        doc.text(clipped, tx, y + rowOpts.height - 6, { align });
+        if (rowOpts.wrap) lines.forEach((line, n) => doc.text(line, tx, y + 14 + n * LINE_H, { align }));
+        else doc.text(lines[0] ?? '', tx, y + rowOpts.height - 6, { align });
       }
       x += w;
     });
@@ -334,8 +345,17 @@ export function generatePdfReport(opts: PdfReportOptions) {
 
     drawTableHeader(table.columns, widths, rowH);
 
+    const heightOf = (row: Record<string, string | number>) => {
+      if (!table.wrap) return rowH;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      const most = Math.max(...table.columns.map((c, i) => doc.splitTextToSize(String(row[c.key] ?? ''), widths[i] - 10).length));
+      return Math.max(rowH, most * LINE_H + 9);
+    };
+
     table.rows.forEach((row, idx) => {
-      if (y + rowH > PAGE.h - 52) {
+      const height = heightOf(row);
+      if (y + height > PAGE.h - 52) {
         drawFooter();
         doc.addPage();
         drawHeader();
@@ -350,7 +370,7 @@ export function generatePdfReport(opts: PdfReportOptions) {
         drawTableHeader(table.columns, widths, rowH);
       }
       drawRow(table.columns, widths, row, {
-        height: rowH,
+        height, wrap: table.wrap,
         fill: idx % 2 === 1 ? ZEBRA : undefined,
       });
     });

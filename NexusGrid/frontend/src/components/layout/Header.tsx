@@ -17,6 +17,8 @@ const relationLabel: Record<NotificationItem['related_to'], string> = {
   fault_status_update: 'Fault status',
   resource_request: 'Request',
   resource_status_update: 'Request status',
+  equipment_request: 'Equipment request',
+  equipment_status_update: 'Equipment status',
   admin_message: 'Admin message',
   system_alert: 'Machine alert',
   layout_change: 'Layout change',

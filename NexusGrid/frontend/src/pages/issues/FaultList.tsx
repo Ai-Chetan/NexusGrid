@@ -1,18 +1,17 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Flag, Pencil, Plus, Star, Trash2, UserX, Wrench } from 'lucide-react';
+import { AlertTriangle, Flag, Pencil, Star, Trash2, UserX, Wrench } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { apiError, faultsApi } from '@/lib/api';
 import { useAbilities } from '@/lib/access';
 import { cn, timeAgo } from '@/lib/utils';
-import PageHeader from '@/components/common/PageHeader';
 import StatusBadge from '@/components/common/StatusBadge';
 import Modal from '@/components/common/Modal';
 import EmptyState from '@/components/common/EmptyState';
 import ErrorState from '@/components/common/ErrorState';
 import { MachineLink, RiskBadge } from '@/components/work/bits';
 import { Pager, SearchBox, useHighlight, useListParams } from '@/components/work/ListControls';
-import { FAULT_STATUSES, FaultStatusModal, ReportFaultModal, type FaultLike } from '@/components/work/WorkModals';
+import { FAULT_STATUSES, FaultStatusModal, type FaultLike } from '@/components/work/WorkModals';
 import type { FaultReport, PaginatedResponse } from '@/types';
 
 function EditOwnFault({ fault, onClose }: { fault: FaultReport | null; onClose: () => void }) {
@@ -104,11 +103,10 @@ const COLS = 'md:grid-cols-[52px_minmax(0,1fr)_130px_170px_112px]';
 /** Admins also see who the fault is assigned to. */
 const ADMIN_COLS = 'md:grid-cols-[52px_minmax(0,1fr)_130px_150px_150px_112px]';
 
-export default function FaultsPage() {
-  const { isAdmin, isAssistant, isIncharge, canReport, canHandleFaults } = useAbilities();
+export default function FaultList() {
+  const { isAdmin, isAssistant, isIncharge, canHandleFaults } = useAbilities();
   const qc = useQueryClient();
   const { get, set } = useListParams({ status: isIncharge ? 'all' : 'open', sort: isAssistant ? 'risk' : 'newest', time: 'all', search: '', page: '1' });
-  const [reportOpen, setReportOpen] = useState(false);
   const [statusTarget, setStatusTarget] = useState<FaultLike | null>(null);
   const [editTarget, setEditTarget] = useState<FaultReport | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FaultReport | null>(null);
@@ -130,15 +128,8 @@ export default function FaultsPage() {
     onError: (e) => toast.error(apiError(e, 'Could not delete')),
   });
 
-  const title = isIncharge ? 'My faults' : 'Faults';
-  const description = isAdmin ? 'Every fault in the estate. Assistants progress them; you watch for stale and unstaffed work.'
-    : isAssistant ? 'Faults in your labs, and any you reported.' : 'Faults you reported and where they are.';
-
   return (
-    <div className="space-y-4 animate-fade-in">
-      <PageHeader title={title} description={description} icon={AlertTriangle} tone="red"
-        actions={canReport ? <button className="btn-danger" onClick={() => setReportOpen(true)}><Plus className="w-4 h-4" /> Report fault</button> : undefined} />
-
+    <div className="space-y-4">
       <div className="card p-3 flex flex-wrap gap-2 items-center mb-4">
         <SearchBox value={get('search')} onChange={(v) => set({ search: v })} placeholder="Search machine, lab, type, text" />
         <select className="input !w-auto" value={get('status')} onChange={(e) => set({ status: e.target.value })} aria-label="Status">
@@ -237,7 +228,6 @@ export default function FaultsPage() {
               )}
       </div>
 
-      <ReportFaultModal open={reportOpen} onClose={() => setReportOpen(false)} showRisk={isAssistant} />
       <FaultStatusModal fault={statusTarget} onClose={() => setStatusTarget(null)} />
       {editTarget && <EditOwnFault fault={editTarget} onClose={() => setEditTarget(null)} />}
       {rateTarget && <RateFix fault={rateTarget} onClose={() => setRateTarget(null)} />}

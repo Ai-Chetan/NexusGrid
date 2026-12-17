@@ -43,6 +43,12 @@ urlpatterns = [
     # Resource requests
     path('resources/', views.ResourceListView.as_view(), name='api-resources-list'),
     path('resources/<int:pk>/', views.ResourceDetailView.as_view(), name='api-resource-detail'),
+    path('resources/<int:pk>/forward/', views.ResourceForwardView.as_view(), name='api-resource-forward'),
+
+    # Equipment staff ask for themselves (laptop, desktop, component)
+    path('equipment/', views.EquipmentListView.as_view(), name='api-equipment-list'),
+    path('equipment/status/', views.EquipmentStatusView.as_view(), name='api-equipment-status'),
+    path('equipment/<int:pk>/', views.EquipmentDetailView.as_view(), name='api-equipment-detail'),
 
     # Scheduled maintenance
     path('maintenance/plans/', views.MaintenancePlanListView.as_view(), name='api-maintenance-plans'),

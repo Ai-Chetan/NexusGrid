@@ -17,7 +17,12 @@ interface StaffRow {
 interface BudgetMonth {
   month: string;
   request_count: number;
+  /** Of request_count, how many are equipment for staff. */
+  equipment_count: number;
   distinct_requesters: number;
+  /** Open requests, not spent yet. */
+  expected_cost: number;
+  /** Fulfilled or issued. */
   total_cost: number;
 }
 interface TaskSheet {
@@ -80,7 +85,7 @@ export default function OversightSection() {
     enabled: isAdmin,
   });
 
-  const { data: budget } = useQuery<{ months: BudgetMonth[]; grand_total_cost: number }>({
+  const { data: budget } = useQuery<{ months: BudgetMonth[]; grand_expected_cost: number; grand_total_cost: number }>({
     queryKey: ['admin-budget-summary', start, end],
     queryFn: () => adminApi.budgetSummary(range).then((r) => r.data),
     enabled: isAdmin,
@@ -104,9 +109,9 @@ export default function OversightSection() {
     downloadCsv(
       [
         `Budget Summary ${start} to ${end}`,
-        buildCsvSection('', ['Month', 'Requests', 'Distinct Requesters', 'Total Cost'],
-          budget.months.map((m) => [m.month, m.request_count, m.distinct_requesters, m.total_cost.toFixed(2)])),
-        `Grand Total,,,${budget.grand_total_cost.toFixed(2)}`,
+        buildCsvSection('', ['Month', 'Requests', 'Of Which Staff Equipment', 'Distinct Requesters', 'Expected Cost', 'Spent'],
+          budget.months.map((m) => [m.month, m.request_count, m.equipment_count, m.distinct_requesters, m.expected_cost.toFixed(2), m.total_cost.toFixed(2)])),
+        `Grand Total,,,,${budget.grand_expected_cost.toFixed(2)},${budget.grand_total_cost.toFixed(2)}`,
       ],
       `nexusgrid_budget_summary_${start}_${end}.csv`,
     );
@@ -240,7 +245,7 @@ export default function OversightSection() {
         <SectionCard
           icon={Wallet}
           title="Monthly Resource Demand & Budget"
-          subtitle="Cost tracking across resource requests"
+          subtitle="Lab resources and staff equipment, by the month requested. Expected is what open requests would add."
           actions={
             <button type="button" className="btn-secondary text-xs" onClick={exportBudget}>
               <Download className="w-3.5 h-3.5" /> CSV
@@ -254,20 +259,22 @@ export default function OversightSection() {
                   <th className="py-3 px-4">Month</th>
                   <th className="py-3 px-4">Requests</th>
                   <th className="py-3 px-4">Distinct Requesters</th>
-                  <th className="py-3 px-4">Total Cost</th>
+                  <th className="py-3 px-4">Expected</th>
+                  <th className="py-3 px-4">Spent</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {budget?.months.map((m) => (
                   <tr key={m.month} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
                     <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">{m.month}</td>
-                    <td className="py-2.5 px-4">{m.request_count}</td>
+                    <td className="py-2.5 px-4">{m.request_count}{m.equipment_count > 0 && <span className="text-slate-500"> ({m.equipment_count} equipment)</span>}</td>
                     <td className="py-2.5 px-4">{m.distinct_requesters}</td>
+                    <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400">₹{m.expected_cost.toFixed(2)}</td>
                     <td className="py-2.5 px-4 font-semibold text-slate-800 dark:text-slate-200">₹{m.total_cost.toFixed(2)}</td>
                   </tr>
                 ))}
                 {!budget?.months.length && (
-                  <tr><td colSpan={4} className="py-8 text-center text-slate-400">No resource requests in this range.</td></tr>
+                  <tr><td colSpan={5} className="py-8 text-center text-slate-400">No requests in this range.</td></tr>
                 )}
               </tbody>
               {budget && budget.months.length > 0 && (
@@ -275,6 +282,7 @@ export default function OversightSection() {
                   <tr className="font-semibold text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 border-t-2 border-slate-200 dark:border-slate-700">
                     <td className="py-3 px-4">Grand Total</td>
                     <td /><td />
+                    <td className="py-3 px-4">₹{budget.grand_expected_cost.toFixed(2)}</td>
                     <td className="py-3 px-4 text-lg">₹{budget.grand_total_cost.toFixed(2)}</td>
                   </tr>
                 </tfoot>

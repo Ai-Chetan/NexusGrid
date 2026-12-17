@@ -17,7 +17,7 @@ from django.utils import timezone
 from faults.models import FaultReport
 from login_manager.models import User
 from monitoring.models import SystemCurrent
-from resources.models import ResourceRequest
+from resources.models import EquipmentRequest, ResourceRequest
 from system_layout.models import Lab, LabAssignment, System
 
 from .maintenance import open_checks
@@ -60,11 +60,13 @@ def _request_row(r, now):
         'lab_id': s.lab_id,
         'name': r.resource_name,
         'quantity': r.quantity,
+        'cost': float(r.cost),
         'status': r.status,
         'requested_at': r.requested_at.isoformat(),
         'age_days': _age_days(r.requested_at, now),
         'requested_by': r.requested_by.username,
         'provided_at': r.provided_at.isoformat() if r.provided_at else None,
+        'with_admin': r.forwarded_at is not None,
     }
 
 
@@ -197,9 +199,17 @@ def admin_home(scope) -> dict:
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     prev_month_start = (month_start - timedelta(days=1)).replace(day=1)
     line_total = Sum(F('cost') * F('quantity'), output_field=DecimalField(max_digits=16, decimal_places=2))
-    fulfilled = ResourceRequest.objects.filter(status='Fulfilled', cost__isnull=False)
-    this_month = fulfilled.filter(provided_at__gte=month_start).aggregate(t=line_total)['t'] or 0
-    last_month = fulfilled.filter(provided_at__gte=prev_month_start, provided_at__lt=month_start).aggregate(t=line_total)['t'] or 0
+    fulfilled = ResourceRequest.objects.filter(status='Fulfilled')
+    issued = EquipmentRequest.objects.filter(status='Issued')
+
+    def spent(**when):
+        """Lab resources supplied plus staff equipment issued in a period."""
+        lab = fulfilled.filter(**{f'provided_at__{k}': v for k, v in when.items()}).aggregate(t=line_total)['t'] or 0
+        staff = issued.filter(**{f'status_changed_at__{k}': v for k, v in when.items()}).aggregate(t=line_total)['t'] or 0
+        return lab + staff
+
+    this_month = spent(gte=month_start)
+    last_month = spent(gte=prev_month_start, lt=month_start)
 
     waiting = User.objects.filter(role='No Roles', is_active=True).order_by('-date_joined')
     return {
@@ -211,6 +221,9 @@ def admin_home(scope) -> dict:
             'offline': len(offline),
             'open_faults': open_faults.count(),
             'pending_requests': pending.count(),
+            'forwarded_requests': pending.filter(forwarded_at__isnull=False).count(),
+            'equipment_pending': EquipmentRequest.objects.filter(status='Pending').count(),
+            'equipment_submitted': EquipmentRequest.objects.filter(status='Submitted').count(),
         },
         'labs_needing_attention': attention[:25],
         'stale_faults': [_fault_row(f, now) for f in stale_faults],
@@ -242,7 +255,8 @@ def assistant_home(scope) -> dict:
         .order_by('-risk_factor', 'reported_at')
     )
     requests = (
-        ResourceRequest.objects.filter(system_name__lab_id__in=scope.lab_ids, status='Pending')
+        ResourceRequest.objects
+        .filter(system_name__lab_id__in=scope.lab_ids, status='Pending', forwarded_at__isnull=True)
         .select_related('system_name__lab', 'requested_by')
         .order_by('requested_at')
     )

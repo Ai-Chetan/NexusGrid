@@ -15,7 +15,7 @@ import secrets
 from django.contrib.auth import authenticate, login, logout
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -29,23 +29,26 @@ from api_v1.models import Notification
 from faults.models import FaultReport, ResolutionFeedback
 from login_manager.models import Role, User
 from monitoring.models import SystemCurrent, SystemInfo
-from resources.models import ResourceRequest
+from resources.models import EquipmentRequest, ResourceRequest
 from system_layout.models import (
     ALLOWED_CHILDREN, SYSTEM_TYPES, Lab, LabAssignment, LayoutItem, MonitoringConfig, PrivilegesConfig, System,
 )
 
 from .access import (
-    ADMIN, ADMIN_ASSISTANT, ADMIN_ONLY, ANY_ACCOUNT, ASSISTANT, INCHARGE, LAB_STAFF,
+    ADMIN, ADMIN_ASSISTANT, ADMIN_ONLY, ANY_ACCOUNT, ASSISTANT, ASSISTANT_ONLY, INCHARGE, LAB_STAFF,
     WORKING_ROLES, Scope, ScopedAPIView, get_scope,
 )
 from .serializers import (
-    AdminNotificationCreateSerializer, FaultReportCreateSerializer, FaultReportSerializer,
+    AdminNotificationCreateSerializer, EquipmentInputSerializer, EquipmentRequestSerializer,
+    EquipmentStatusSerializer, FaultReportCreateSerializer, FaultReportSerializer,
     FaultStatusUpdateSerializer, lab_assistant_names, LabAssignmentCreateSerializer, LabAssignmentInputSerializer,
     LabAssignmentSerializer, LabSerializer, LabUpdateSerializer, LayoutItemCreateSerializer,
     LayoutItemSerializer, LayoutItemUpdateSerializer, MonitoringConfigSerializer,
     MaintenancePlanInputSerializer, NotificationSerializer, PrivilegesConfigSerializer, ResolutionFeedbackSerializer, ResourceCreateSerializer,
+    ResourceForwardSerializer,
     ResourceRequestSerializer, ResourceStatusUpdateSerializer, SystemInfoSerializer,
     SystemInfoSummarySerializer, SystemSerializer, UserSerializer, UserUpdateSerializer,
+    user_lab_names,
 )
 from .services.notifications import admin_user_ids, create_notifications, lab_assistant_ids_for_lab
 from .services.uptime import calculate_daily_uptime as _calculate_daily_uptime  # noqa: F401 (monitoring ingest imports it)
@@ -949,6 +952,21 @@ RESOURCE_TRANSITIONS = {
     'Denied': {'Pending'},
 }
 
+EQUIPMENT_TRANSITIONS = {
+    'Pending': {'Submitted', 'Rejected'},
+    'Submitted': {'Approved', 'Rejected', 'Pending'},
+    'Approved': {'Issued', 'Submitted', 'Rejected'},
+    'Rejected': {'Pending'},
+    'Issued': {'Approved'},
+}
+
+
+def _resource_url(res):
+    """Where everyone involved can see it: an assistant's own request, or an incharge's issue."""
+    if res.forwarded_at and res.forwarded_by_id == res.requested_by_id:
+        return f'/app/requests?tab=lab&highlight={res.resource_id}'
+    return f'/app/issues?tab=needs&highlight={res.resource_id}'
+
 
 def _filter_work(request, qs, *, time_field, search_fields, status_iexact=False):
     """Shared list filters for faults and resource requests."""
@@ -1026,7 +1044,7 @@ class FaultListView(ScopedAPIView):
                     f"{fault.system_name.host_name} ({lab.lab_name if lab else 'Unknown Lab'}). Risk level: {fault.risk_factor}/5."
                 ),
                 related_to='fault_report', related_id=fault.fault_id,
-                target_url=f'/app/faults?highlight={fault.fault_id}', created_by_id=request.user.id,
+                target_url=f'/app/issues?highlight={fault.fault_id}', created_by_id=request.user.id,
             )
         return Response(FaultReportSerializer(fault).data, status=201)
 
@@ -1107,7 +1125,7 @@ class FaultDetailView(ScopedAPIView):
                     f"({lab.lab_name if lab else 'Unknown Lab'}) to '{new_status.replace('-', ' ').title()}'."
                 ),
                 related_to='fault_status_update', related_id=fault.fault_id,
-                target_url=f'/app/faults?highlight={fault.fault_id}', created_by_id=user.id,
+                target_url=f'/app/issues?highlight={fault.fault_id}', created_by_id=user.id,
             )
         return Response(FaultReportSerializer(self._get(pk)).data)
 
@@ -1122,12 +1140,17 @@ class ResourceListView(ScopedAPIView):
 
     def get(self, request):
         qs = self.scope.resources(
-            ResourceRequest.objects.select_related('system_name', 'system_name__lab', 'requested_by', 'provided_by')
+            ResourceRequest.objects.select_related('system_name', 'system_name__lab', 'requested_by', 'provided_by', 'forwarded_by')
         )
         qs = _filter_work(request, qs, time_field='requested_at', status_iexact=True, search_fields=(
             'system_name__host_name', 'system_name__lab__lab_name', 'resource_name', 'description'))
         if request.GET.get('mine') in ('1', 'true'):
             qs = qs.filter(requested_by=request.user)
+        queue = request.GET.get('queue')
+        if queue == 'admin':      # decided by administrators
+            qs = qs.filter(forwarded_at__isnull=False)
+        elif queue == 'issues':   # raised to the assistant, including those passed on since
+            qs = qs.exclude(forwarded_by=F('requested_by'))
         qs = qs.order_by('requested_at' if request.GET.get('sort') == 'oldest' else '-requested_at')
         return _paginate(request, qs, lambda page: ResourceRequestSerializer(page, many=True).data)
 
@@ -1139,14 +1162,22 @@ class ResourceListView(ScopedAPIView):
         with transaction.atomic():
             res = ser.save()
             lab = res.system_name.lab
+            if request.user.role == ASSISTANT:
+                # The assistant is the one who supplies things: their own request is for the admins.
+                res.forwarded_at, res.forwarded_by = res.requested_at, request.user
+                res.save(update_fields=['forwarded_at', 'forwarded_by'])
+                handlers = admin_user_ids()
+            else:
+                # A lab nobody assists has only the administrators to ask.
+                handlers = lab_assistant_ids_for_lab(res.system_name.lab_id) or admin_user_ids()
             create_notifications(
-                recipient_ids=set(lab_assistant_ids_for_lab(res.system_name.lab_id)) | {request.user.id},
+                recipient_ids=set(handlers) | {request.user.id},
                 message=(
                     f"{request.user.username} requested '{res.resource_name}' (qty: {res.quantity}) "
                     f"for {res.system_name.host_name} ({lab.lab_name if lab else 'Unknown Lab'})."
                 ),
                 related_to='resource_request', related_id=res.resource_id,
-                target_url=f'/app/requests?highlight={res.resource_id}', created_by_id=request.user.id,
+                target_url=_resource_url(res), created_by_id=request.user.id,
             )
         return Response(ResourceRequestSerializer(res).data, status=201)
 
@@ -1156,7 +1187,7 @@ class ResourceDetailView(ScopedAPIView):
 
     def _get(self, pk):
         return Scope.get_or_404(
-            self.scope.resources(ResourceRequest.objects.select_related('system_name', 'system_name__lab', 'requested_by', 'provided_by')),
+            self.scope.resources(ResourceRequest.objects.select_related('system_name', 'system_name__lab', 'requested_by', 'provided_by', 'forwarded_by')),
             pk=pk,
         )
 
@@ -1184,6 +1215,12 @@ class ResourceDetailView(ScopedAPIView):
                     return Response({'quantity': 'Must be a positive integer.'}, status=400)
                 resource.quantity = qty
                 update_fields.append('quantity')
+            if 'cost' in request.data:
+                ser = ResourceCreateSerializer(resource, data={'cost': request.data['cost']}, partial=True)
+                if not ser.is_valid():
+                    return Response(ser.errors, status=400)
+                resource.cost = ser.validated_data['cost']
+                update_fields.append('cost')
             if update_fields:
                 resource.save(update_fields=update_fields)
             return Response(ResourceRequestSerializer(self._get(pk)).data)
@@ -1191,6 +1228,8 @@ class ResourceDetailView(ScopedAPIView):
         # Admin decides; Assistant fulfils/denies in labs they currently hold.
         if user.role == ASSISTANT and not self.scope.has_lab(resource.system_name.lab_id):
             return Response({'detail': 'Only the assistant of this lab can update this request.'}, status=403)
+        if user.role == ASSISTANT and resource.forwarded_at:
+            return Response({'detail': 'This request is with the administrators.'}, status=403)
         old_status = resource.status
         ser = ResourceStatusUpdateSerializer(data=request.data)
         if not ser.is_valid():
@@ -1202,7 +1241,7 @@ class ResourceDetailView(ScopedAPIView):
         update_fields = ['status']
         for field in ('cost', 'quantity'):
             if field in ser.validated_data:
-                setattr(resource, field, ser.validated_data[field])
+                setattr(resource, field, ser.validated_data[field] or 0)   # a cost left empty is 0
                 update_fields.append(field)
         if new_status == 'Fulfilled':
             resource.provision_summary = ser.validated_data.get('provision_summary', '') or resource.provision_summary
@@ -1229,13 +1268,154 @@ class ResourceDetailView(ScopedAPIView):
                     f"{lab.lab_name if lab else 'Unknown Lab'}) as '{new_status}'."
                 ),
                 related_to='resource_status_update', related_id=resource.resource_id,
-                target_url=f'/app/requests?highlight={resource.resource_id}', created_by_id=user.id,
+                target_url=_resource_url(resource), created_by_id=user.id,
             )
         return Response(ResourceRequestSerializer(self._get(pk)).data)
 
     def delete(self, request, pk):
         self._get(pk).delete()   # Incharge scope = own requests only
         return Response(status=204)
+
+
+class ResourceForwardView(ScopedAPIView):
+    """The lab's assistant cannot supply it: pass the decision to the administrators."""
+    role_policy = {'POST': ASSISTANT_ONLY}
+
+    def post(self, request, pk):
+        ser = ResourceForwardSerializer(data=request.data)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        with transaction.atomic():
+            res = Scope.get_or_404(
+                self.scope.resources(ResourceRequest.objects.select_related('system_name__lab', 'requested_by')), pk=pk)
+            if not self.scope.has_lab(res.system_name.lab_id):
+                return Response({'detail': 'Only the assistant of this lab can forward this request.'}, status=403)
+            if res.status != 'Pending' or res.forwarded_at:
+                return Response({'detail': 'Only a pending request that is still with you can be forwarded.'}, status=400)
+            res.forwarded_at = timezone.now()
+            res.forwarded_by = request.user
+            res.forward_note = ser.validated_data['note']
+            res.save(update_fields=['forwarded_at', 'forwarded_by', 'forward_note'])
+            lab = res.system_name.lab
+            message = (
+                f"{request.user.username} forwarded the request for '{res.resource_name}' (qty: {res.quantity}) "
+                f"for {res.system_name.host_name} ({lab.lab_name if lab else 'Unknown Lab'}) to the administrators."
+            )
+            shared = dict(message=message, related_to='resource_status_update', related_id=res.resource_id,
+                          created_by_id=request.user.id)
+            create_notifications(recipient_ids=admin_user_ids(),
+                                 target_url=f'/app/requests?tab=lab&highlight={res.resource_id}', **shared)
+            create_notifications(recipient_ids={res.requested_by_id}, target_url=_resource_url(res), **shared)
+        return Response(ResourceRequestSerializer(res).data)
+
+
+# ─── Equipment for staff ─────────────────────────────────────────────────────
+
+def _equipment_qs():
+    return EquipmentRequest.objects.select_related('requested_by', 'updated_by')
+
+
+class EquipmentListView(ScopedAPIView):
+    """Lab staff ask for a laptop, desktop or component for their own official use."""
+    role_policy = {'GET': WORKING_ROLES, 'POST': LAB_STAFF}
+
+    def get(self, request):
+        qs = self.scope.equipment(_equipment_qs())
+        q = request.GET.get('search', '').strip()
+        if q:
+            cond = Q()
+            for f in ('requested_by__username', 'category', 'item_name', 'reason', 'job_domain', 'configuration', 'brand'):
+                cond |= Q(**{f'{f}__icontains': q})
+            qs = qs.filter(cond)
+        # Per-status counts ignore the status filter, so the tabs always show all of them.
+        counts = dict.fromkeys(dict(EquipmentRequest.STATUS_CHOICES), 0)
+        counts.update(qs.order_by().values_list('status').annotate(n=Count('id')))
+        wanted = request.GET.get('status', '').strip()
+        if wanted and wanted != 'all':
+            qs = qs.filter(status=wanted)
+        order = ('requested_at', 'id') if request.GET.get('sort') == 'oldest' else ('-requested_at', '-id')
+        response = _paginate(request, qs.order_by(*order), lambda page: EquipmentRequestSerializer(
+            page, many=True, context={'user_labs': user_lab_names({e.requested_by_id for e in page})}).data)
+        response.data['counts'] = counts
+        return response
+
+    def post(self, request):
+        ser = EquipmentInputSerializer(data=request.data)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        with transaction.atomic():
+            eq = ser.save(requested_by=request.user)
+            create_notifications(
+                recipient_ids=admin_user_ids(),
+                message=f"{request.user.username} requested equipment for official use: {eq.title} (qty: {eq.quantity}).",
+                related_to='equipment_request', related_id=eq.id,
+                target_url=f'/app/requests?tab=equipment&highlight={eq.id}', created_by_id=request.user.id,
+            )
+        return Response(EquipmentRequestSerializer(eq).data, status=201)
+
+
+class EquipmentDetailView(ScopedAPIView):
+    """The requester may change or withdraw a request until an administrator acts on it."""
+    role_policy = {'GET': WORKING_ROLES, 'PATCH': LAB_STAFF, 'DELETE': WORKING_ROLES}
+
+    def _get(self, pk):
+        return Scope.get_or_404(self.scope.equipment(_equipment_qs()), pk=pk)
+
+    def get(self, request, pk):
+        return Response(EquipmentRequestSerializer(self._get(pk)).data)
+
+    def patch(self, request, pk):
+        eq = self._get(pk)
+        if eq.status != 'Pending':
+            return Response({'detail': 'Only a pending request can be changed.'}, status=400)
+        ser = EquipmentInputSerializer(eq, data=request.data, partial=True)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        # Conditional on status, so it cannot change a list the admin has just submitted.
+        if ser.validated_data and not EquipmentRequest.objects.filter(pk=pk, status='Pending').update(**ser.validated_data):
+            return Response({'detail': 'Only a pending request can be changed.'}, status=400)
+        return Response(EquipmentRequestSerializer(self._get(pk)).data)
+
+    def delete(self, request, pk):
+        eq = self._get(pk)
+        rows = EquipmentRequest.objects.filter(pk=eq.pk)
+        if not self.scope.is_admin:
+            rows = rows.filter(status='Pending')
+        if not rows.delete()[0]:
+            return Response({'detail': 'Only a pending request can be withdrawn.'}, status=400)
+        return Response(status=204)
+
+
+class EquipmentStatusView(ScopedAPIView):
+    """Move one or many requests to a status and tell each requester. All or nothing."""
+    role_policy = {'POST': ADMIN_ONLY}
+
+    def post(self, request):
+        ser = EquipmentStatusSerializer(data=request.data)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        ids, new_status, note = set(ser.validated_data['ids']), ser.validated_data['status'], ser.validated_data['note']
+        label = dict(EquipmentRequest.STATUS_CHOICES)[new_status]
+        with transaction.atomic():
+            rows = list(EquipmentRequest.objects.select_for_update().filter(id__in=ids))
+            if len(rows) != len(ids):
+                return Response({'detail': 'Some of these requests no longer exist. Reload the list.'}, status=400)
+            stuck = [e for e in rows if new_status not in EQUIPMENT_TRANSITIONS[e.status]]
+            if stuck:
+                names = ', '.join(f'#{e.id} ({e.get_status_display()})' for e in stuck[:5])
+                return Response({'detail': f"Cannot be moved to '{label}': {names}."}, status=400)
+            EquipmentRequest.objects.filter(id__in=ids).update(
+                status=new_status, admin_note=note, updated_by=request.user, status_changed_at=timezone.now())
+            for pk, cost in ser.validated_data['costs'].items():
+                EquipmentRequest.objects.filter(pk=pk).update(cost=cost)
+            for eq in rows:
+                create_notifications(
+                    recipient_ids={eq.requested_by_id},
+                    message=f"Your equipment request '{eq.title}' is now '{label}'." + (f' Note: {note}' if note else ''),
+                    related_to='equipment_status_update', related_id=eq.id,
+                    target_url=f'/app/requests?tab=equipment&highlight={eq.id}', created_by_id=request.user.id,
+                )
+        return Response({'updated': len(rows)})
 
 
 # ─── Reports ─────────────────────────────────────────────────────────────────
@@ -1580,7 +1760,7 @@ class AdminTaskSheetView(ScopedAPIView):
         resource_rows = [{
             'resource_id': r.resource_id, 'requested_at': r.requested_at.isoformat(), 'system_name': r.system_name.host_name or '',
             'lab_name': r.system_name.lab.lab_name if r.system_name.lab else '', 'resource_name': r.resource_name,
-            'quantity': r.quantity, 'cost': float(r.cost) if r.cost is not None else None, 'status': r.status,
+            'quantity': r.quantity, 'cost': float(r.cost), 'status': r.status,
             'description': r.description,
         } for r in resources]
         return Response({
@@ -1592,36 +1772,45 @@ class AdminTaskSheetView(ScopedAPIView):
 
 
 class AdminBudgetSummaryView(ScopedAPIView):
-    """Monthly resource demand and cost (cost × quantity)."""
+    """Requests and their cost (unit cost × quantity) by the month they were made.
+
+    Covers lab resources and equipment for staff. ``total_cost`` is spent
+    (Fulfilled / Issued); ``expected_cost`` is what the open requests would
+    add. Denied and rejected requests count as demand but cost nothing.
+    """
     roles = ADMIN_ONLY
 
     def get(self, request):
-        from django.db.models import DecimalField, F, Sum
-        from django.db.models.functions import TruncMonth
-
         start, end = _parse_range(request.GET)
-        qs = ResourceRequest.objects.all()
-        if start:
-            qs = qs.filter(requested_at__date__gte=start)
-        if end:
-            qs = qs.filter(requested_at__date__lte=end)
-        rows = (
-            qs.annotate(month=TruncMonth('requested_at')).values('month')
-            .annotate(
-                request_count=Count('resource_id'),
-                distinct_requesters=Count('requested_by', distinct=True),
-                total_cost=Sum(F('cost') * F('quantity'), output_field=DecimalField(max_digits=16, decimal_places=2)),
-            ).order_by('month')
-        )
-        months = [{
-            'month': r['month'].strftime('%b %Y') if r['month'] else '',
-            'request_count': r['request_count'], 'distinct_requesters': r['distinct_requesters'],
-            'total_cost': float(r['total_cost']) if r['total_cost'] is not None else 0.0,
-        } for r in rows]
+        months = {}
+        for model, spent, refused in ((ResourceRequest, 'Fulfilled', 'Denied'), (EquipmentRequest, 'Issued', 'Rejected')):
+            qs = model.objects.all()
+            if start:
+                qs = qs.filter(requested_at__date__gte=start)
+            if end:
+                qs = qs.filter(requested_at__date__lte=end)
+            for at, user_id, quantity, cost, state in qs.values_list('requested_at', 'requested_by_id', 'quantity', 'cost', 'status'):
+                at = timezone.localtime(at)
+                m = months.setdefault((at.year, at.month), {
+                    'month': at.strftime('%b %Y'), 'request_count': 0, 'equipment_count': 0,
+                    'requesters': set(), 'expected_cost': 0, 'total_cost': 0})
+                m['request_count'] += 1
+                m['equipment_count'] += model is EquipmentRequest
+                m['requesters'].add(user_id)
+                if state == spent:
+                    m['total_cost'] += cost * quantity
+                elif state != refused:
+                    m['expected_cost'] += cost * quantity
+        rows = [{
+            'month': m['month'], 'request_count': m['request_count'], 'equipment_count': m['equipment_count'],
+            'distinct_requesters': len(m['requesters']),
+            'expected_cost': float(m['expected_cost']), 'total_cost': float(m['total_cost']),
+        } for _, m in sorted(months.items())]
         return Response({
             'start': start.isoformat() if start else None, 'end': end.isoformat() if end else None,
-            'generated_at': timezone.now().isoformat(), 'months': months,
-            'grand_total_cost': round(sum(m['total_cost'] for m in months), 2),
+            'generated_at': timezone.now().isoformat(), 'months': rows,
+            'grand_expected_cost': round(sum(m['expected_cost'] for m in rows), 2),
+            'grand_total_cost': round(sum(m['total_cost'] for m in rows), 2),
         })
 
 
@@ -1713,7 +1902,11 @@ class MaintenanceSummaryView(ScopedAPIView):
 
 
 class ReplacementCostReportView(ScopedAPIView):
-    """Replacement requests raised by lab assistants, by department (building), with costs."""
+    """Replacement requests raised by lab assistants, by department (building), with costs.
+
+    Equipment for staff belongs to no building and forms its own group. Totals
+    count what was supplied; an open or refused request shows its approximate cost only.
+    """
     roles = ADMIN_ONLY
 
     def get(self, request):
@@ -1733,31 +1926,43 @@ class ReplacementCostReportView(ScopedAPIView):
         if status_param in ('Pending', 'Fulfilled', 'Denied'):
             qs = qs.filter(status=status_param)
         departments = {}
-        grand_total = 0.0
+
+        def add(name, supplied, cost, item):
+            d = departments.setdefault(name, {'department': name, 'items': [], 'subtotal': 0.0, 'items_without_cost': 0})
+            line_total = float(cost * item['quantity'])
+            d['items'].append({**item, 'unit_cost': float(cost), 'line_total': line_total})
+            if supplied:
+                d['subtotal'] = round(d['subtotal'] + line_total, 2)
+            d['items_without_cost'] += not cost
+
         for r in qs:
             lab = r.system_name.lab
             room = getattr(lab, 'layout_item', None) if lab else None
             floor = getattr(room, 'parent', None) if room else None
             building = getattr(floor, 'parent', None) if floor else None
             dept = building.name if building else 'Unassigned'
-            unit_cost = float(r.cost) if r.cost is not None else None
-            line_total = round(unit_cost * r.quantity, 2) if unit_cost is not None else None
-            d = departments.setdefault(dept, {'department': dept, 'items': [], 'subtotal': 0.0, 'items_without_cost': 0})
-            d['items'].append({
+            add(dept, r.status == 'Fulfilled', r.cost, {
                 'resource_id': r.resource_id, 'requested_at': r.requested_at.isoformat(), 'resource_name': r.resource_name,
                 'system_name': r.system_name.host_name or '', 'lab_name': lab.lab_name if lab else '',
-                'requested_by': r.requested_by.username, 'quantity': r.quantity, 'unit_cost': unit_cost,
-                'line_total': line_total, 'status': r.status,
+                'requested_by': r.requested_by.username, 'quantity': r.quantity, 'status': r.status,
             })
-            if line_total is not None:
-                d['subtotal'] = round(d['subtotal'] + line_total, 2)
-                grand_total = round(grand_total + line_total, 2)
-            else:
-                d['items_without_cost'] += 1
+        # 'status' holds the lab request states; equipment has its own, so it is listed only without that filter.
+        equipment = EquipmentRequest.objects.select_related('requested_by').order_by('requested_at')
+        if start:
+            equipment = equipment.filter(requested_at__date__gte=start)
+        if end:
+            equipment = equipment.filter(requested_at__date__lte=end)
+        for e in equipment if not status_param else ():
+            add('Equipment for staff', e.status == 'Issued', e.cost, {
+                'resource_id': e.id, 'requested_at': e.requested_at.isoformat(), 'resource_name': e.title,
+                'system_name': '', 'lab_name': '', 'requested_by': e.requested_by.username, 'quantity': e.quantity,
+                'status': e.get_status_display(),
+            })
         return Response({
             'start': start.isoformat() if start else None, 'end': end.isoformat() if end else None,
             'generated_at': timezone.now().isoformat(),
-            'departments': sorted(departments.values(), key=lambda d: d['department']), 'grand_total': grand_total,
+            'departments': sorted(departments.values(), key=lambda d: d['department']),
+            'grand_total': round(sum(d['subtotal'] for d in departments.values()), 2),
         })
 
 

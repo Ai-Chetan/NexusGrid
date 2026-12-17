@@ -180,6 +180,15 @@ class Scope:
             return qs.filter(requested_by=self.user)
         return qs.none()
 
+    def equipment(self, qs: QuerySet | None = None) -> QuerySet:
+        """Admin: all. Lab staff: only what they asked for themselves."""
+        from resources.models import EquipmentRequest
+
+        qs = EquipmentRequest.objects.all() if qs is None else qs
+        if self.is_admin:
+            return qs
+        return qs.filter(requested_by=self.user) if self.role in LAB_STAFF else qs.none()
+
     def monitored_hostname_keys(self) -> set[str] | None:
         """Lower-cased host names this user may see telemetry for (None = all)."""
         if self.is_admin:

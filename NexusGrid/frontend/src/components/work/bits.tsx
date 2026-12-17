@@ -88,3 +88,18 @@ export function Stat({ label, value, sub, tone = 'default', to, icon: Icon }: {
   );
   return to ? <Link to={to} className="block h-full">{body}</Link> : body;
 }
+
+/** Tabs that live in the URL (?tab=). Switching drops the other tab's filters. */
+export function TabLinks({ tabs, active }: { tabs: { id: string; label: string }[]; active: string }) {
+  return (
+    <nav className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800/60 rounded-xl w-fit max-w-full overflow-x-auto">
+      {tabs.map((t) => (
+        <Link key={t.id} to={`?tab=${t.id}`} replace aria-current={t.id === active ? 'page' : undefined}
+          className={cn('px-4 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors',
+            t.id === active ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200')}>
+          {t.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}

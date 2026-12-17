@@ -19,7 +19,7 @@ import Modal from '@/components/common/Modal';
 import StatusBadge from '@/components/common/StatusBadge';
 import Sparkline from '@/components/common/Sparkline';
 import { RiskBadge, Section, Empty } from '@/components/work/bits';
-import { FaultStatusModal, RaiseRequestModal, ReportFaultModal, RequestStatusModal, type FaultLike, type RequestLike } from '@/components/work/WorkModals';
+import { FaultStatusModal, ReportIssueModal, RequestStatusModal, type FaultLike, type RequestLike } from '@/components/work/WorkModals';
 import type { BreadcrumbItem, FaultReport, LayoutItem, MonitoringHistoryResponse, PaginatedResponse, ResourceRequest, SystemInfo } from '@/types';
 
 // Charts + PDF for the uptime drill-down load only when someone opens it.
@@ -79,8 +79,8 @@ export default function SystemDetailPage() {
   const { itemId } = useParams<{ itemId: string }>();
   const id = Number(itemId);
   const qc = useQueryClient();
-  const { canReport, canHandleFaults, canHandleRequests, canSetMachineStatus, canSeeTelemetryHistory, isAssistant, isIncharge } = useAbilities();
-  const [dialog, setDialog] = useState<null | 'qr' | 'fault' | 'request'>(null);
+  const { canHandleFaults, canHandleRequests, canSetMachineStatus, canSeeTelemetryHistory, isAdmin, isAssistant, isIncharge } = useAbilities();
+  const [dialog, setDialog] = useState<null | 'qr' | 'issue' | 'fault' | 'request'>(null);
   const [faultTarget, setFaultTarget] = useState<FaultLike | null>(null);
   const [requestTarget, setRequestTarget] = useState<RequestLike | null>(null);
   const [showUptime, setShowUptime] = useState(false);
@@ -163,7 +163,10 @@ export default function SystemDetailPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canReport && system && (
+          {isIncharge && system && (
+            <button className="btn-danger" onClick={() => setDialog('issue')}><AlertTriangle className="w-4 h-4" /> Report an issue</button>
+          )}
+          {isAssistant && system && (
             <>
               <button className="btn-danger" onClick={() => setDialog('fault')}><AlertTriangle className="w-4 h-4" /> Report fault</button>
               <button className="btn-secondary" onClick={() => setDialog('request')}><PackagePlus className="w-4 h-4" /> Request</button>
@@ -215,7 +218,7 @@ export default function SystemDetailPage() {
               {work.requests.map((r) => (
                 <li key={r.resource_id} className="px-4 py-2.5 flex items-center gap-3 text-sm">
                   <div className="min-w-0 flex-1"><p className="truncate font-medium">{r.resource_name} ×{r.quantity}</p><p className="text-xs text-slate-500">{r.requested_by_username} · {timeAgo(r.requested_at)}</p></div>
-                  {canHandleRequests && <button className="btn-secondary !py-1 !px-2 text-xs" onClick={() => setRequestTarget({ id: r.resource_id, name: r.resource_name, host: item.name, status: r.status, quantity: r.quantity })}>Decide</button>}
+                  {canHandleRequests && (isAdmin || !r.forwarded) && <button className="btn-secondary !py-1 !px-2 text-xs" onClick={() => setRequestTarget({ id: r.resource_id, name: r.resource_name, host: item.name, status: r.status, quantity: r.quantity, cost: Number(r.cost), forwarded: !!r.forwarded })}>Decide</button>}
                 </li>
               ))}
             </ul>
@@ -271,8 +274,9 @@ export default function SystemDetailPage() {
       )}
 
       {dialog === 'qr' && item.unique_code && <QrDialog code={item.unique_code} title={item.name} location={location} onClose={() => setDialog(null)} />}
-      <ReportFaultModal open={dialog === 'fault'} onClose={() => setDialog(null)} system={system} showRisk={isAssistant} />
-      <RaiseRequestModal open={dialog === 'request'} onClose={() => setDialog(null)} system={system} />
+      <ReportIssueModal open={dialog === 'issue'} onClose={() => setDialog(null)} system={system} />
+      <ReportIssueModal kind="fault" open={dialog === 'fault'} onClose={() => setDialog(null)} system={system} showRisk />
+      <ReportIssueModal kind="resource" open={dialog === 'request'} onClose={() => setDialog(null)} system={system} />
       <FaultStatusModal fault={faultTarget} onClose={() => setFaultTarget(null)} />
       <RequestStatusModal request={requestTarget} onClose={() => setRequestTarget(null)} />
     </div>

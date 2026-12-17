@@ -91,6 +91,14 @@ The goal of NexusGrid is simple: help administrators, lab incharges and lab assi
 - Fulfillment and denial workflow.
 - Provision summary and fulfillment metadata.
 - Resource detail views.
+- Lab Assistants can forward what they cannot supply to the administrators.
+
+### Equipment For Staff
+
+- Lab Incharges and Lab Assistants can request a laptop, desktop or component for official use, with reason, job domain and details, configuration, brand and product link.
+- Administrators see a count per status, export one consolidated list (PDF or CSV) for the management, and update one or many requests at once.
+- Requesters can give an approximate cost and administrators enter the final one; the budget shows expected and spent amounts, including staff equipment.
+- Each staff member is notified when their request is sent to management, approved, rejected or issued.
 
 ### Users, Roles, And Privileges
 

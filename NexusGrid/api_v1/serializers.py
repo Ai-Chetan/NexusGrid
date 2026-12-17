@@ -4,7 +4,7 @@ from django.db.models import Q
 from login_manager.models import User
 from system_layout.models import LayoutItem, Lab, MaintenancePlan, System, LabAssignment, PrivilegesConfig, MonitoringConfig, SYSTEM_TYPES, ALLOWED_CHILDREN
 from faults.models import FaultReport
-from resources.models import ResourceRequest
+from resources.models import EquipmentRequest, ResourceRequest
 from monitoring.models import SystemInfo
 from api_v1.models import Notification
 
@@ -338,6 +338,16 @@ class LabUpdateSerializer(serializers.ModelSerializer):
 
 # ─── Faults ─────────────────────────────────────────────────────────────────
 
+def user_lab_names(user_ids):
+    """{user_id: [lab name, ...]} of the labs each user is currently assigned to."""
+    names = {}
+    rows = (LabAssignment.active_qs().filter(user_id__in=user_ids)
+            .order_by('lab__lab_name').values_list('user_id', 'lab__lab_name').distinct())
+    for user_id, lab_name in rows:
+        names.setdefault(user_id, []).append(lab_name)
+    return names
+
+
 def lab_assistant_names(lab_ids):
     """{lab_id: [username, ...]} of the currently active assistants of each lab."""
     names = {}
@@ -456,6 +466,7 @@ class ResourceRequestSerializer(serializers.ModelSerializer):
     requested_by_username = serializers.CharField(source='requested_by.username', read_only=True)
     # Nest provision data to keep frontend response shape identical
     provided = serializers.SerializerMethodField()
+    forwarded = serializers.SerializerMethodField()
 
     line_total = serializers.SerializerMethodField()
 
@@ -465,14 +476,22 @@ class ResourceRequestSerializer(serializers.ModelSerializer):
             'resource_id', 'system_name', 'system_host_name', 'system_item_id', 'lab_name',
             'requested_by', 'requested_by_username',
             'resource_name', 'description', 'quantity', 'cost', 'line_total',
-            'status', 'requested_at', 'provided',
+            'status', 'requested_at', 'provided', 'forwarded',
         ]
         read_only_fields = ['resource_id', 'requested_at', 'requested_by']
 
-    def get_line_total(self, obj):
-        if obj.cost is None:
+    def get_forwarded(self, obj):
+        """Set when the decision is with the administrators."""
+        if not obj.forwarded_at:
             return None
-        return float(obj.cost) * obj.quantity
+        return {
+            'by_username': obj.forwarded_by.username if obj.forwarded_by_id else None,
+            'at': obj.forwarded_at.isoformat(),
+            'note': obj.forward_note,
+        }
+
+    def get_line_total(self, obj):
+        return float(obj.cost * obj.quantity)
 
     def get_provided(self, obj):
         if obj.status == 'Fulfilled' and obj.provided_at:
@@ -492,7 +511,8 @@ class ResourceCreateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ResourceRequest
-        fields = ['system_id', 'resource_name', 'description', 'quantity']
+        fields = ['system_id', 'resource_name', 'description', 'quantity', 'cost']
+        extra_kwargs = {'cost': {'min_value': 0}}
 
     def create(self, validated_data):
         return ResourceRequest.objects.create(
@@ -506,6 +526,75 @@ class ResourceStatusUpdateSerializer(serializers.Serializer):
     provision_summary = serializers.CharField(required=False, allow_blank=True)
     cost = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True, min_value=0)
     quantity = serializers.IntegerField(required=False, min_value=1)
+
+
+class ResourceForwardSerializer(serializers.Serializer):
+    note = serializers.CharField(required=False, allow_blank=True, default='', max_length=2000)
+
+
+# ─── Equipment for staff ─────────────────────────────────────────────────────
+
+class EquipmentRequestSerializer(serializers.ModelSerializer):
+    requested_by_username = serializers.CharField(source='requested_by.username', read_only=True)
+    requested_by_role = serializers.CharField(source='requested_by.role', read_only=True)
+    labs = serializers.SerializerMethodField()
+    updated_by_username = serializers.CharField(source='updated_by.username', read_only=True, allow_null=True, default=None)
+    line_total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = EquipmentRequest
+        fields = [
+            'id', 'requested_by', 'requested_by_username', 'requested_by_role', 'labs',
+            'category', 'item_name', 'title', 'quantity', 'cost', 'line_total', 'reason', 'job_domain', 'job_details',
+            'configuration', 'brand', 'reference_url', 'status', 'requested_at',
+            'admin_note', 'updated_by_username', 'status_changed_at',
+        ]
+        read_only_fields = fields
+
+    def get_line_total(self, obj):
+        return float(obj.cost * obj.quantity)
+
+    def get_labs(self, obj):
+        labs = self.context.get('user_labs')
+        if labs is None:
+            labs = user_lab_names([obj.requested_by_id])
+        return labs.get(obj.requested_by_id, [])
+
+
+class EquipmentInputSerializer(serializers.ModelSerializer):
+    """What the requester fills in (create, and edit while pending)."""
+
+    class Meta:
+        model = EquipmentRequest
+        fields = [
+            'category', 'item_name', 'quantity', 'cost', 'reason', 'job_domain', 'job_details',
+            'configuration', 'brand', 'reference_url',
+        ]
+        extra_kwargs = {'quantity': {'min_value': 1, 'max_value': 1000}, 'cost': {'min_value': 0}}
+
+    def validate(self, attrs):
+        def current(name):
+            return attrs.get(name, getattr(self.instance, name, ''))
+
+        if current('category') in ('Component', 'Other') and not current('item_name'):
+            raise serializers.ValidationError({'item_name': 'Say which item you need.'})
+        return attrs
+
+
+class EquipmentStatusSerializer(serializers.Serializer):
+    ids = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=500)
+    status = serializers.ChoiceField(choices=EquipmentRequest.STATUS_CHOICES)
+    note = serializers.CharField(required=False, allow_blank=True, default='', max_length=2000)
+    # {request id: unit cost}; requests left out keep the cost they have.
+    costs = serializers.DictField(
+        child=serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0), required=False, default=dict)
+
+    def validate(self, attrs):
+        if not set(attrs['costs']) <= {str(i) for i in attrs['ids']}:
+            raise serializers.ValidationError({'costs': 'Costs may only be given for the requests being updated.'})
+        if attrs['status'] == 'Rejected' and not attrs['note']:
+            raise serializers.ValidationError({'note': 'Tell the requester why it was rejected.'})
+        return attrs
 
 
 # ─── Monitoring ──────────────────────────────────────────────────────────────

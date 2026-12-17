@@ -8,6 +8,8 @@ class Notification(models.Model):
 		('fault_status_update', 'Fault Report Status Update'),
 		('resource_request', 'Resource Request'),
 		('resource_status_update', 'Resource Request Status Update'),
+		('equipment_request', 'Equipment Request'),
+		('equipment_status_update', 'Equipment Request Status Update'),
 		('admin_message', 'Admin Message'),
 		('system_alert', 'System Alert'),
 		('layout_change', 'Layout Change'),

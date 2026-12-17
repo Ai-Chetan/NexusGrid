@@ -43,7 +43,7 @@ from api_v1.models import Notification
 from faults.models import FaultReport, ResolutionFeedback
 from login_manager.models import User
 from monitoring.models import SystemCurrent, SystemInfo
-from resources.models import ResourceRequest
+from resources.models import EquipmentRequest, ResourceRequest
 from system_layout.models import (
     Lab, LabAssignment, LayoutItem, MaintenancePlan, MaintenanceVisit, MonitoringConfig, PrivilegesConfig, System,
 )
@@ -223,6 +223,20 @@ RESOURCES = [
     ('Webcam 1080p', 'For online viva sessions.', Decimal('1499')),
     ('Wi-Fi USB adapter', 'Machine needs wireless for IoT practicals.', Decimal('699')),
 ]
+EQUIPMENT = [
+    # category, item, reason, job domain, job details, configuration, brand, url
+    ('Laptop', '', 'My current laptop is seven years old and cannot run the lab software.', 'Teaching, Data Science lab',
+     'Prepares notebooks and demonstrates them in class.', 'Core i7, 16 GB RAM, 512 GB SSD', 'Dell or Lenovo', 'https://www.lenovo.com/in/en/laptops/'),
+    ('Desktop', '', 'No office machine assigned; using a student PC for records.', 'Lab administration',
+     'Stock register, attendance and exam records.', 'Core i5, 16 GB RAM, 512 GB SSD, 22-inch monitor', 'HP', ''),
+    ('Component', '16 GB DDR4 RAM', 'Virtual machines freeze with 8 GB.', 'Teaching, Networks lab',
+     'Runs several virtual machines for router practicals.', '16 GB DDR4 3200 MHz', 'Crucial or Kingston', ''),
+    ('Component', '1 TB NVMe SSD', 'Disk is full of project submissions.', 'Project coordination', '', '1 TB NVMe Gen3', 'WD or Samsung', ''),
+    ('Laptop', '', 'Needed for accreditation work across departments.', 'Accreditation and documentation',
+     'Collects evidence files and presents to the committee.', 'Core i5, 16 GB RAM, 14-inch', 'Any', ''),
+    ('Other', 'Document scanner', 'Answer sheets are scanned on a phone today.', 'Examinations', '', 'A4 duplex, 30 ppm', 'Canon', ''),
+]
+EQUIPMENT_COST = {'Laptop': 62000, 'Desktop': 48000, 'Component': 4500, 'Other': 21000}
 MAINT_NOTES = [
     'All machines checked; cleaned dust filters.',
     'Two loose cables reseated; everything working.',
@@ -278,7 +292,7 @@ class Command(BaseCommand):
         self.now = timezone.now()
         self.today = timezone.localtime(self.now, IST).date()
         self.start = self.today - timedelta(days=YEAR)
-        models = (FaultReport, ResolutionFeedback, ResourceRequest, MaintenancePlan, MaintenanceVisit,
+        models = (FaultReport, ResolutionFeedback, ResourceRequest, EquipmentRequest, MaintenancePlan, MaintenanceVisit,
                   Notification, SystemInfo, LabAssignment)
         with transaction.atomic(), manual_timestamps(*models):
             self.truncate()
@@ -287,6 +301,7 @@ class Command(BaseCommand):
             self.assignments()
             self.faults()
             self.requests()
+            self.equipment()
             self.maintenance()
             self.monitoring()
             self.notifications()
@@ -520,13 +535,17 @@ class Command(BaseCommand):
                 qty = rng.choices([1, 2, 3, 4, 5, 10], weights=[45, 22, 12, 8, 8, 5])[0]
                 r = ResourceRequest(system_name=rng.choice(self.by_lab[lab.id]), requested_by=requester,
                                     resource_name=name, description=desc, quantity=qty, requested_at=at, status='Pending')
+                if rng.random() < 0.6:   # the requester's approximate cost
+                    r.cost = price
+                if requester is asst:   # an assistant's own request is for the administrators
+                    r.forwarded_at, r.forwarded_by = at, asst
                 age = (now - at).days
                 if age > 10 or rng.random() < 0.45:
                     outcome = rng.choices(['Fulfilled', 'Denied', 'Pending'], weights=[74, 18, 8 if age < 45 else 0])[0]
                     if outcome == 'Fulfilled':
                         done = at + timedelta(days=rng.uniform(0.5, 12))
                         if done < now:
-                            handler = asst if asst and rng.random() < 0.4 else rng.choice(self.admins)
+                            handler = asst if asst and not r.forwarded_at and rng.random() < 0.8 else rng.choice(self.admins)
                             r.status, r.provided_by, r.provided_at = 'Fulfilled', handler, done
                             r.cost = (price * Decimal(str(round(rng.uniform(0.9, 1.15), 2)))).quantize(Decimal('1'))
                             r.provision_summary = f'Procured {qty} x {name} and installed on {r.system_name.host_name}.'
@@ -539,6 +558,27 @@ class Command(BaseCommand):
         for r in rows:
             by[r.status] = by.get(r.status, 0) + 1
         self.log(f'{len(rows)} resource requests ({", ".join(f"{v} {k}" for k, v in sorted(by.items()))}).')
+
+    def equipment(self):
+        """Staff asking for their own desktop, laptop or component, at every stage."""
+        rng, now = self.rng, self.now
+        staff = [u for u in self.users.values() if u.role in ('Lab Incharge', 'Lab Assistant')]
+        stages = [('Pending', 2), ('Pending', 5), ('Pending', 1), ('Submitted', 16), ('Submitted', 19),
+                  ('Approved', 33), ('Issued', 70), ('Rejected', 48)]
+        notes = {'Approved': 'Approved by the management; purchase in progress.', 'Issued': 'Collect it from the stores.',
+                 'Rejected': 'Budget for this quarter is used up. Please ask again in April.'}
+        rows = []
+        for i, (status, days) in enumerate(stages):
+            category, item, reason, domain, details, config, brand, url = EQUIPMENT[i % len(EQUIPMENT)]
+            at = now - timedelta(days=days, hours=rng.uniform(0, 6))
+            moved = status != 'Pending'
+            rows.append(EquipmentRequest(
+                requested_by=staff[i % len(staff)], category=category, item_name=item, reason=reason, job_domain=domain,
+                cost=EQUIPMENT_COST[category], job_details=details, configuration=config, brand=brand, reference_url=url, status=status, requested_at=at,
+                admin_note=notes.get(status, ''), updated_by=rng.choice(self.admins) if moved else None,
+                status_changed_at=at + timedelta(days=days * 0.6) if moved else None))
+        EquipmentRequest.objects.bulk_create(rows)
+        self.log(f'{len(rows)} equipment requests from staff.')
 
     # ── 7. scheduled maintenance ─────────────────────────────────────────
     def maintenance(self):
@@ -728,7 +768,7 @@ class Command(BaseCommand):
                 continue
             lab = f.system_name.lab_obj
             asst = self.assistant_on(lab, f.reported_at.astimezone(IST).date())
-            url = f'/app/faults?highlight={f.fault_id}'
+            url = f'/app/issues?highlight={f.fault_id}'
             add([asst and asst.id, f.reported_by_id],
                 f'{f.reported_by.username} reported a {f.fault_type} fault on {f.system_name.host_name} ({lab.lab_name}). Risk level: {f.risk_factor}/5.',
                 'fault_report', f.fault_id, url, f.reported_by_id, f.reported_at)
@@ -741,8 +781,9 @@ class Command(BaseCommand):
                 continue
             lab = r.system_name.lab_obj
             asst = self.assistant_on(lab, r.requested_at.astimezone(IST).date())
-            url = f'/app/requests?highlight={r.resource_id}'
-            add([asst and asst.id, r.requested_by_id],
+            own = r.forwarded_at is not None   # raised by the assistant, for the administrators
+            url = f'/app/requests?tab=lab&highlight={r.resource_id}' if own else f'/app/issues?tab=needs&highlight={r.resource_id}'
+            add([r.requested_by_id] + (admin_ids if own else [asst and asst.id]),
                 f"{r.requested_by.username} requested '{r.resource_name}' (qty: {r.quantity}) for {r.system_name.host_name} ({lab.lab_name}).",
                 'resource_request', r.resource_id, url, r.requested_by_id, r.requested_at)
             if r.status == 'Fulfilled':

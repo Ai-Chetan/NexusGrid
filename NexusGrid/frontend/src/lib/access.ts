@@ -8,13 +8,13 @@ import { useAuthStore } from '@/store/authStore';
 export const WORKING_ROLES: Role[] = ['Administrator', 'Lab Incharge', 'Lab Assistant'];
 
 export type PageKey =
-  | 'home' | 'layout' | 'machine' | 'faults' | 'requests' | 'maintenance' | 'machines' | 'reports' | 'people' | 'settings' | 'profile';
+  | 'home' | 'layout' | 'machine' | 'issues' | 'requests' | 'maintenance' | 'machines' | 'reports' | 'people' | 'settings' | 'profile';
 
 export const PAGE_ROLES: Record<PageKey, Role[]> = {
   home: WORKING_ROLES,
   layout: WORKING_ROLES,
   machine: WORKING_ROLES,
-  faults: WORKING_ROLES,
+  issues: WORKING_ROLES,
   requests: WORKING_ROLES,
   maintenance: WORKING_ROLES,
   machines: ['Administrator', 'Lab Assistant'],
@@ -34,11 +34,11 @@ export interface Abilities {
   isAssistant: boolean;
   isIncharge: boolean;
   hasAccess: boolean;
-  /** Raise faults / requests (lab staff only; admins decide, they don't file). */
+  /** Raise issues and requests (lab staff only; admins decide, they don't file). */
   canReport: boolean;
   /** Change fault status / risk (assistant of the lab). */
   canHandleFaults: boolean;
-  /** Fulfil / deny requests. */
+  /** Fulfil / deny lab requests (an assistant only until the request is forwarded). */
   canHandleRequests: boolean;
   /** Change a machine's working status. */
   canSetMachineStatus: boolean;
