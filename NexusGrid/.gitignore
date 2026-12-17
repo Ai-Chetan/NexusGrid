@@ -103,6 +103,8 @@ docs
 
 agent.log
 uptime_state.json
+agent.lock
+nexusgrid_agent.env
 **/daily_uptime.json
 # Stale tracked archive
 frontend/frontend.zip

@@ -22,14 +22,19 @@ if "%NEXUSGRID_BASE_URL:~-1%"=="/" set "NEXUSGRID_BASE_URL=%NEXUSGRID_BASE_URL:~
 set "NEXUSGRID_INGEST_URL=%NEXUSGRID_BASE_URL%/api/ingest/"
 set "UPDATE_URL=%NEXUSGRID_BASE_URL%/api/agent/script.py?format=raw"
 :: Integrity pin: SHA-256 of the reviewed script.py (override only via a reviewed release).
-if "%NEXUSGRID_SCRIPT_SHA256%"=="" set "NEXUSGRID_SCRIPT_SHA256=3bbb99496c4e9045bed1aa0a0e8031bf0dfbcf5278267c1aa667d6d6e1aeda47"
+if "%NEXUSGRID_SCRIPT_SHA256%"=="" set "NEXUSGRID_SCRIPT_SHA256=eabe9655cbb3bd577dc79a7b940b14b8918e9e816904fdf99cb8503d2a5bd381"
 :: Enrolment token (must match the server's NEXUSGRID_AGENT_TOKEN).
+if "%NEXUSGRID_AGENT_TOKEN%"=="" (
+    echo [ERROR] NEXUSGRID_AGENT_TOKEN is not set, so the server would reject this machine.
+    echo Run:  set "NEXUSGRID_AGENT_TOKEN=your-token"   then start this installer again.
+    exit /b 1
+)
 
 echo [SERVER] Target Backend: %NEXUSGRID_BASE_URL%
 echo.
 
 :: Step 1: Detect Python & resolve absolute executable paths
-echo [1/5] Checking Python environment...
+echo [1/6] Checking Python environment...
 set "PYTHON_EXE="
 set "PYTHONW_EXE="
 
@@ -64,31 +69,33 @@ echo set "NEXUSGRID_AGENT_TOKEN=%NEXUSGRID_AGENT_TOKEN%" >> "%SCRIPT_DIR%nexusgr
 echo set "PYTHON_EXE=%PYTHON_EXE%" >> "%SCRIPT_DIR%nexusgrid_config.bat"
 echo set "PYTHONW_EXE=%PYTHONW_EXE%" >> "%SCRIPT_DIR%nexusgrid_config.bat"
 
-:: Step 2: Download / update latest script.py from backend server (token + timeout)
-echo [2/5] Fetching latest monitoring script from server...
+:: Step 2: Download the latest script.py. It only replaces the local copy if its checksum matches.
+echo [2/6] Fetching monitoring script from server...
+set "ACTUAL_SHA256="
 curl.exe -s -f --max-time 30 -H "X-Agent-Token: %NEXUSGRID_AGENT_TOKEN%" "%UPDATE_URL%" -o "%SCRIPT_DIR%script.py.tmp" >nul 2>&1
-if %ERRORLEVEL% EQU 0 (
-    if exist "%SCRIPT_DIR%script.py.tmp" (
+if exist "%SCRIPT_DIR%script.py.tmp" (
+    for /f "delims=" %%h in ('certutil -hashfile "%SCRIPT_DIR%script.py.tmp" SHA256 ^| findstr /v ":"') do set "ACTUAL_SHA256=%%h"
+    if /i "!ACTUAL_SHA256!"=="%NEXUSGRID_SCRIPT_SHA256%" (
         move /y "%SCRIPT_DIR%script.py.tmp" "%SCRIPT_DIR%script.py" >nul 2>&1
-        echo [OK] Successfully downloaded latest script.py from %UPDATE_URL%
+        echo [OK] Downloaded script.py from %NEXUSGRID_BASE_URL%
+    ) else (
+        del "%SCRIPT_DIR%script.py.tmp" >nul 2>&1
+        echo [NOTE] The server has a different script.py than this installer expects. Keeping the local copy.
     )
 ) else (
-    echo [NOTE] Server offline or download skipped. Using local script.py.
-    if exist "%SCRIPT_DIR%script.py.tmp" del "%SCRIPT_DIR%script.py.tmp" >nul 2>&1
+    echo [NOTE] Server offline or download refused. Using local script.py.
 )
-if defined NEXUSGRID_SCRIPT_SHA256 (
-    certutil -hashfile "%SCRIPT_DIR%script.py" SHA256 | findstr /v ":" > "%TEMP%\ng_sha.txt"
-    set /p ACTUAL_SHA256=<"%TEMP%\ng_sha.txt"
-    if /i not "!ACTUAL_SHA256!"=="%NEXUSGRID_SCRIPT_SHA256%" (
-        echo [ERROR] script.py checksum mismatch. Refusing to run.
-        exit /b 1
-    )
-    echo [OK] script.py checksum verified.
+set "ACTUAL_SHA256="
+for /f "delims=" %%h in ('certutil -hashfile "%SCRIPT_DIR%script.py" SHA256 ^| findstr /v ":"') do set "ACTUAL_SHA256=%%h"
+if /i not "!ACTUAL_SHA256!"=="%NEXUSGRID_SCRIPT_SHA256%" (
+    echo [ERROR] script.py checksum mismatch. Refusing to run. Get a fresh copy of the installer folder.
+    exit /b 1
 )
+echo [OK] script.py checksum verified.
 echo.
 
 :: Step 3: Install required Python dependencies
-echo [3/5] Installing / verifying required dependencies...
+echo [3/6] Installing / verifying required dependencies...
 "%PYTHON_EXE%" -m pip install --upgrade requests psutil GPUtil >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
     echo [WARNING] Pip install had warnings/errors. Attempting standard installation...
@@ -98,16 +105,21 @@ if %ERRORLEVEL% NEQ 0 (
 )
 echo.
 
+:: Stop this folder's running agent, if any, so the new version takes over
+powershell -NoProfile -Command "$c = Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(wscript|cscript|python.*|py)\.exe$' -and $_.CommandLine -and ($_.CommandLine.ToLower().Contains(($env:SCRIPT_DIR + 'run_silent.vbs').ToLower()) -or $_.CommandLine.ToLower().Contains(($env:SCRIPT_DIR + 'script.py').ToLower())) }; $c | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+
 :: Step 4: Run monitoring script immediately after installation
-echo [4/5] Running monitoring script immediately (Turning system status GREEN)...
+echo [4/6] Running monitoring script immediately (Turning system status GREEN)...
 set "NEXUSGRID_BASE_URL=%NEXUSGRID_BASE_URL%"
 set "NEXUSGRID_AGENT_TOKEN=%NEXUSGRID_AGENT_TOKEN%"
 set "NEXUSGRID_INGEST_URL=%NEXUSGRID_INGEST_URL%"
 "%PYTHON_EXE%" "%SCRIPT_DIR%script.py" --once
 if %ERRORLEVEL% EQU 0 (
-    echo [OK] Initial monitoring payload sent successfully. System is now ONLINE [Green].
+    set "FIRST_REPORT=YES (Status set to Green)"
+    echo [OK] The server accepted the first report. System is now ONLINE [Green].
 ) else (
-    echo [WARNING] Script ran but exited with code %ERRORLEVEL%.
+    set "FIRST_REPORT=NO (see agent.log)"
+    echo [WARNING] The first report was not accepted. Check the server address and token, and see agent.log.
 )
 echo.
 
@@ -118,15 +130,16 @@ echo [5/6] Setting up automatic run on startup + shutdown offline signal...
 
 :: Step 6: Start continuous background monitoring immediately (detached process)
 echo [6/6] Launching continuous background monitoring process...
-start "" wscript.exe "%SCRIPT_DIR%run_silent.vbs"
+schtasks /run /tn "NexusGridMonitoring" >nul 2>&1
+if errorlevel 1 start "" wscript.exe "%SCRIPT_DIR%run_silent.vbs"
 
 echo.
 echo =======================================================
 echo   Installation Completed Successfully!
 echo   - Backend Server : %NEXUSGRID_BASE_URL%
-echo   - Initial test payload sent: YES (Status set to Green)
+echo   - First report accepted    : %FIRST_REPORT%
 echo   - Continuous loop launched : YES (Runs silently in background every 1 min)
-echo   - Auto-runs on system boot : YES (Task Scheduler / Registry / Startup folder)
+echo   - Auto-runs on system boot : YES (Task Scheduler, or Registry if not permitted)
 echo   - Offline signal on shutdown: YES (Event 1074 / Task Scheduler)
 echo =======================================================
 

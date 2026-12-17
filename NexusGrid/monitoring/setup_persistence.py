@@ -5,7 +5,10 @@ Called by install_monitoring.bat to:
   2. Create Task Scheduler XML for 1-minute monitoring loop + boot trigger
   3. Create Task Scheduler XML for shutdown/offline signal
   4. Register both tasks via schtasks
-  5. Add Startup folder fallback VBS
+  5. Add a Registry Run entry only if the scheduled task is not permitted
+
+Every entry starts run_silent.vbs. The task retries each minute, and script.py
+exits if it is already running, so there is always exactly one reporting loop.
 """
 import os
 import sys
@@ -56,13 +59,13 @@ monitoring_xml = f"""<?xml version="1.0" encoding="UTF-16"?>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Hidden>true</Hidden>
   </Settings>
   <Principals>
     <Principal id="Author">
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>Limited</RunLevel>
+      <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
   <Actions>
@@ -121,10 +124,10 @@ r1 = subprocess.run(
     capture_output=True, timeout=60
 )
 if r1.returncode == 0:
-    p("[OK] Task Scheduler job 'NexusGridMonitoring' created - runs every 1 minute + on boot/logon")
+    p("[OK] Task Scheduler job 'NexusGridMonitoring' created - starts on boot/logon and restarts the agent if it stops")
     os.remove(task_xml)
 else:
-    p("[NOTE] Task Scheduler (monitoring) needed higher privileges. Falling back to Startup folder...")
+    p(f"[NOTE] Task Scheduler refused the monitoring task: {r1.stderr.decode(errors='replace').strip()} Falling back to a Registry Run entry...")
     try: os.remove(task_xml)
     except Exception: pass
 
@@ -136,39 +139,30 @@ if r2.returncode == 0:
     p("[OK] Task Scheduler job 'NexusGridOffline' created - sends offline signal on shutdown/logoff (EventID 1074/7002)")
     os.remove(offline_xml_path)
 else:
-    p("[NOTE] Shutdown task needed higher privileges.")
+    p(f"[NOTE] Task Scheduler refused the shutdown task: {r2.stderr.decode(errors='replace').strip()}")
     try: os.remove(offline_xml_path)
     except Exception: pass
 
-# ── 5. Startup folder VBS fallback ───────────────────────────────────────────
-# On boot: silently run install_monitoring.bat so system turns GREEN immediately
-install_bat = os.path.join(script_dir, "install_monitoring.bat")
-if os.path.isdir(startup_folder):
-    vbs_startup = os.path.join(startup_folder, "NexusGridMonitoring.vbs")
-    old_bat = os.path.join(startup_folder, "NexusGridMonitoring.bat")
-    if os.path.exists(old_bat):
-        os.remove(old_bat)
-    with open(vbs_startup, "w") as f:
-        f.write('Set WshShell = CreateObject("WScript.Shell")\r\n')
-        # Run install_monitoring.bat silently (windowStyle=0, bWaitOnReturn=False)
-        f.write(f'WshShell.Run "cmd.exe /c \"\"\" & "{install_bat}" & \"\"\"\", 0, False\r\n')
-    p(f"[OK] Created Silent Startup entry: {vbs_startup} -> runs install_monitoring.bat on boot (turns Green)")
+# ── 5. Registry Run fallback ─────────────────────────────────────────────────
+# Older installers added a Startup entry and a Registry entry that re-ran the
+# whole installer at logon. Remove them; keep one entry only when needed.
+for old in ("NexusGridMonitoring.bat", "NexusGridMonitoring.vbs"):
+    try:
+        os.remove(os.path.join(startup_folder, old))
+    except OSError:
+        pass
 
-# ── 6. HKCU Registry Run fallback ───────────────────────────────────────────
-# Registry run entry points to run_install_silent.vbs for silent green-on-boot
 try:
     import winreg
-    vbs_reg_runner = os.path.join(script_dir, "run_install_silent.vbs")
-    with open(vbs_reg_runner, "w") as f:
-        f.write('Set WshShell = CreateObject("WScript.Shell")\r\n')
-        f.write(f'WshShell.Run "cmd.exe /c \"\"\" & "{install_bat}" & \"\"\"\", 0, False\r\n')
-    
     key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
-    reg_cmd = f'wscript.exe "{vbs_reg_runner}"'
-    winreg.SetValueEx(key, "NexusGridMonitoring", 0, winreg.REG_SZ, reg_cmd)
+    if r1.returncode == 0:
+        try:
+            winreg.DeleteValue(key, "NexusGridMonitoring")
+        except FileNotFoundError:
+            pass
+    else:
+        winreg.SetValueEx(key, "NexusGridMonitoring", 0, winreg.REG_SZ, f'wscript.exe "{vbs_path}"')
+        p("[OK] Added HKCU Registry Run entry: NexusGridMonitoring -> starts the agent at logon (silent)")
     winreg.CloseKey(key)
-    p("[OK] Added HKCU Registry Run entry: NexusGridMonitoring -> runs run_install_silent.vbs on logon (silent)")
 except Exception as e:
     p(f"[NOTE] Registry Run entry skipped: {e}")
-
-

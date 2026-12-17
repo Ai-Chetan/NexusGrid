@@ -1,0 +1,5 @@
+# The agent installers pin the SHA-256 of script.py, so its bytes must be the same everywhere.
+NexusGrid/monitoring/script.py text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.vbs text eol=crlf

@@ -415,7 +415,9 @@ def download_windows_installer(request):
 
     if request.GET.get('format') == 'raw':
         with open(file_path, 'r', encoding='utf-8') as f:
-            return HttpResponse(f.read(), content_type='text/plain; charset=utf-8')
+            # cmd.exe misreads batch files that do not use CRLF line endings.
+            content = f.read().replace('\n', '\r\n')
+        return HttpResponse(content, content_type='text/plain; charset=utf-8')
 
     base_url = request.build_absolute_uri('/')[:-1]
     return JsonResponse({
@@ -427,7 +429,7 @@ def download_windows_installer(request):
         'raw_download_url': f"{base_url}/api/agent/install/windows/?format=raw",
         'installer_filename': 'install_monitoring.bat',
         'install_command': 'cmd /c install_monitoring.bat',
-        'auto_start_mechanism': 'Windows Task Scheduler & Startup Folder',
+        'auto_start_mechanism': 'Windows Task Scheduler, or Registry Run if not permitted',
         'instructions': 'Run install_monitoring.bat in Command Prompt on Windows client.'
     }, json_dumps_params={'indent': 2})
 

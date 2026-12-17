@@ -24,9 +24,14 @@ UPDATE_URL="${NEXUSGRID_BASE_URL}/api/agent/script.py?format=raw"
 export NEXUSGRID_INGEST_URL="${NEXUSGRID_BASE_URL}/api/ingest/"
 # Enrolled agents present the deployment token; downloads without it are rejected server-side.
 export NEXUSGRID_AGENT_TOKEN="${NEXUSGRID_AGENT_TOKEN:-}"
+if [ -z "$NEXUSGRID_AGENT_TOKEN" ]; then
+    echo "[ERROR] NEXUSGRID_AGENT_TOKEN is not set, so the server would reject this machine."
+    echo "Run:  NEXUSGRID_AGENT_TOKEN=your-token ./install_monitoring.sh"
+    exit 1
+fi
 # Integrity pin: SHA-256 of the reviewed script.py. Downloads that do not
 # match are refused. Override only via a reviewed release process.
-EXPECTED_SCRIPT_SHA256="${NEXUSGRID_SCRIPT_SHA256:-3bbb99496c4e9045bed1aa0a0e8031bf0dfbcf5278267c1aa667d6d6e1aeda47}"
+EXPECTED_SCRIPT_SHA256="${NEXUSGRID_SCRIPT_SHA256:-eabe9655cbb3bd577dc79a7b940b14b8918e9e816904fdf99cb8503d2a5bd381}"
 
 echo "[SERVER] Target Backend: ${NEXUSGRID_BASE_URL}"
 echo ""
@@ -45,21 +50,30 @@ fi
 echo "[OK] Using Python command: $($PY_CMD --version)"
 echo ""
 
-# Step 2: Fetch latest script.py from backend server
-echo "[2/5] Fetching latest monitoring script from server..."
+# Step 2: Fetch script.py. It only replaces the local copy if its checksum matches.
+echo "[2/5] Fetching monitoring script from server..."
+TMP_SCRIPT="$SCRIPT_DIR/script.py.tmp"
+file_sha256() { sha256sum < "$1" | awk '{print $1}'; }
 if command -v curl &>/dev/null; then
-    curl -s -f --max-time 30 -H "X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}" "$UPDATE_URL" -o "$SCRIPT_DIR/script.py.tmp" && mv "$SCRIPT_DIR/script.py.tmp" "$SCRIPT_DIR/script.py" && echo "[OK] Successfully downloaded latest script.py" || echo "[NOTE] Server offline or fetch failed. Using local script.py."
+    curl -s -f --max-time 30 -H "X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}" "$UPDATE_URL" -o "$TMP_SCRIPT" || rm -f "$TMP_SCRIPT"
 elif command -v wget &>/dev/null; then
-    wget -q --timeout=30 --header="X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}" "$UPDATE_URL" -O "$SCRIPT_DIR/script.py.tmp" && mv "$SCRIPT_DIR/script.py.tmp" "$SCRIPT_DIR/script.py" && echo "[OK] Successfully downloaded latest script.py" || echo "[NOTE] Server offline or fetch failed. Using local script.py."
+    wget -q --timeout=30 --header="X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}" "$UPDATE_URL" -O "$TMP_SCRIPT" || rm -f "$TMP_SCRIPT"
 fi
-if [ -n "$EXPECTED_SCRIPT_SHA256" ]; then
-    ACTUAL_SHA256="$(sha256sum "$SCRIPT_DIR/script.py" | awk '{print $1}')"
-    if [ "$ACTUAL_SHA256" != "$EXPECTED_SCRIPT_SHA256" ]; then
-        echo "[ERROR] script.py checksum mismatch (expected $EXPECTED_SCRIPT_SHA256, got $ACTUAL_SHA256). Refusing to run."
-        exit 1
-    fi
-    echo "[OK] script.py checksum verified."
+if [ ! -f "$TMP_SCRIPT" ]; then
+    echo "[NOTE] Server offline or download refused. Using local script.py."
+elif [ "$(file_sha256 "$TMP_SCRIPT")" = "$EXPECTED_SCRIPT_SHA256" ]; then
+    mv "$TMP_SCRIPT" "$SCRIPT_DIR/script.py"
+    echo "[OK] Downloaded script.py."
+else
+    rm -f "$TMP_SCRIPT"
+    echo "[NOTE] The server has a different script.py than this installer expects. Keeping the local copy."
 fi
+ACTUAL_SHA256="$(file_sha256 "$SCRIPT_DIR/script.py")"
+if [ "$ACTUAL_SHA256" != "$EXPECTED_SCRIPT_SHA256" ]; then
+    echo "[ERROR] script.py checksum mismatch (expected $EXPECTED_SCRIPT_SHA256, got $ACTUAL_SHA256). Refusing to run."
+    exit 1
+fi
+echo "[OK] script.py checksum verified."
 echo ""
 
 # Step 3: Install required Python dependencies
@@ -94,9 +108,11 @@ echo ""
 # Step 4: Run monitoring script immediately after installation
 echo "[4/5] Running monitoring script immediately..."
 if $PY_CMD "$SCRIPT_DIR/script.py" --once; then
-    echo "[OK] Initial monitoring payload sent successfully."
+    FIRST_REPORT="YES"
+    echo "[OK] The server accepted the first report."
 else
-    echo "[WARNING] Monitoring script executed with non-zero status."
+    FIRST_REPORT="NO (see agent.log)"
+    echo "[WARNING] The first report was not accepted. Check the server address and token, and see agent.log."
 fi
 echo ""
 
@@ -105,12 +121,24 @@ echo "[5/5] Setting up automatic run on system restart / boot..."
 
 SERVICE_NAME="nexusgrid-monitoring"
 SYSTEMD_SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+PY_PATH="$(command -v "$PY_CMD")"
+
+# Keep the token out of unit files, crontabs and process lists.
+ENV_FILE="$SCRIPT_DIR/nexusgrid_agent.env"
+rm -f "$ENV_FILE"
+(umask 077; cat <<EOF > "$ENV_FILE"
+NEXUSGRID_BASE_URL='${NEXUSGRID_BASE_URL}'
+NEXUSGRID_INGEST_URL='${NEXUSGRID_INGEST_URL}'
+NEXUSGRID_AGENT_TOKEN='${NEXUSGRID_AGENT_TOKEN}'
+EOF
+)
 
 if [ "$EUID" -eq 0 ] && command -v systemctl &>/dev/null; then
     echo "[OK] Root permissions detected. Configuring systemd service & timer..."
     # Run unprivileged: telemetry needs no root.
     id nexusgrid-agent &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin nexusgrid-agent || true
 
+    # Updates come only from re-running this installer, which checks the checksum.
     cat <<EOF > "$SYSTEMD_SERVICE_FILE"
 [Unit]
 Description=NexusGrid System Monitoring Service
@@ -121,44 +149,46 @@ Wants=network-online.target
 Type=oneshot
 User=nexusgrid-agent
 WorkingDirectory=$SCRIPT_DIR
-ExecStartPre=-/bin/bash -c "curl -s -f --max-time 30 -H 'X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}' '$UPDATE_URL' -o '$SCRIPT_DIR/script.py.tmp' && mv '$SCRIPT_DIR/script.py.tmp' '$SCRIPT_DIR/script.py'"
-ExecStart=$(command -v $PY_CMD) $SCRIPT_DIR/script.py --once
-Environment=NEXUSGRID_BASE_URL=${NEXUSGRID_BASE_URL}
-Environment=NEXUSGRID_INGEST_URL=${NEXUSGRID_INGEST_URL}
-Environment=NEXUSGRID_AGENT_TOKEN=${NEXUSGRID_AGENT_TOKEN}
+EnvironmentFile=$ENV_FILE
+ExecStart="$PY_PATH" "$SCRIPT_DIR/script.py" --once
 EOF
 
     SYSTEMD_TIMER_FILE="/etc/systemd/system/${SERVICE_NAME}.timer"
     cat <<EOF > "$SYSTEMD_TIMER_FILE"
 [Unit]
-Description=Run NexusGrid Monitoring Service every 30 seconds
+Description=Run NexusGrid Monitoring Service every minute
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
 
 [Install]
 WantedBy=timers.target
 EOF
 
     systemctl daemon-reload
-    systemctl enable --now "${SERVICE_NAME}.timer"
-    echo "[OK] Systemd timer enabled (Runs every 30 seconds): ${SYSTEMD_TIMER_FILE}"
+    systemctl enable "${SERVICE_NAME}.timer"
+    systemctl restart "${SERVICE_NAME}.timer"
+    echo "[OK] Systemd timer enabled (runs every minute): ${SYSTEMD_TIMER_FILE}"
 else
     echo "[NOTE] Non-root user or systemd not active. Setting up user Crontab..."
-    
-    CRON_CMD="@reboot export NEXUSGRID_BASE_URL=${NEXUSGRID_BASE_URL} NEXUSGRID_AGENT_TOKEN=${NEXUSGRID_AGENT_TOKEN}; while true; do curl -s -f --max-time 30 -H 'X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}' '${UPDATE_URL}' -o '${SCRIPT_DIR}/script.py.tmp' && mv '${SCRIPT_DIR}/script.py.tmp' '${SCRIPT_DIR}/script.py'; \$(command -v \$PY_CMD) \$SCRIPT_DIR/script.py --once; sleep 30; done"
-    
-    (crontab -l 2>/dev/null | grep -v "$SCRIPT_DIR/script.py"; echo "$CRON_CMD") | crontab -
-    echo "[OK] Added @reboot loop (Runs every 30 seconds) to user crontab."
+
+    RUN_CMD="set -a; . '$ENV_FILE'; set +a; exec '$PY_PATH' '$SCRIPT_DIR/script.py'"
+    # "|| true": grep exits 1 on an empty crontab, which would stop the script.
+    { crontab -l 2>/dev/null | grep -vF "$SCRIPT_DIR/script.py" || true; echo "@reboot $RUN_CMD"; } | crontab -
+    # Replace a loop left by an earlier install, then start the new one now.
+    pkill -f -- "$SCRIPT_DIR/script.py" 2>/dev/null || true
+    nohup sh -c "$RUN_CMD" >/dev/null 2>&1 &
+    echo "[OK] Added an @reboot entry to the user crontab and started the agent."
 fi
 
 echo ""
 echo "======================================================="
 echo "  Installation Completed Successfully!"
 echo "  - Backend Server: ${NEXUSGRID_BASE_URL}"
-echo "  - Script ran immediately: YES"
-echo "  - Auto-updates on startup: YES"
+echo "  - First report accepted: ${FIRST_REPORT}"
+echo "  - Updates: re-run this installer"
 echo "  - Runs on system restart: YES"
-echo "  - Execution Frequency: EVERY 30 SECONDS"
+echo "  - Execution Frequency: EVERY MINUTE"
 echo "======================================================="

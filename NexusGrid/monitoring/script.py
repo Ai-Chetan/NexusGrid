@@ -26,11 +26,37 @@ def log_event(message):
     except Exception:
         pass
 
+CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nexusgrid_config.bat")
+
+
+def _load_config_file():
+    """Fill unset NEXUSGRID_* variables from the file the Windows installer writes.
+
+    Lines look like: set "NEXUSGRID_AGENT_TOKEN=value". The environment wins.
+    """
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line.lower().startswith("set ") or "=" not in line:
+            continue
+        key, value = line[4:].strip().strip('"').split("=", 1)
+        if key.startswith("NEXUSGRID_") and value and not os.environ.get(key):
+            os.environ[key] = value
+
+
+_load_config_file()
+
 # Server Configuration - Easily switch between Local and Render Hosted backend
 # Render Hosted URL: https://nexusgrid.onrender.com
 # Local Server URL:  http://127.0.0.1:8000
 DEFAULT_BASE_URL = os.getenv("NEXUSGRID_BASE_URL", "https://nexusgrid.onrender.com").strip().rstrip("/")
 API_URL = os.getenv("NEXUSGRID_INGEST_URL", f"{DEFAULT_BASE_URL}/api/ingest/").strip()
+# Enrolment token: must match the server's NEXUSGRID_AGENT_TOKEN.
+AGENT_TOKEN = os.getenv("NEXUSGRID_AGENT_TOKEN", "").strip()
 
 CREATE_NO_WINDOW = 0x08000000 if platform.system() == "Windows" else 0
 
@@ -276,6 +302,7 @@ def get_system_info():
         return {}
 
 def send_data_to_api(system_info):
+    """POST one report. Returns True only if the server accepted it."""
     try:
         headers = {"Content-Type": "application/json", "X-Agent-Token": AGENT_TOKEN}
         response = requests.post(API_URL, json=system_info, headers=headers, timeout=10)
@@ -284,12 +311,17 @@ def send_data_to_api(system_info):
         ram_val = system_info.get("memory_usage_percent", 0)
         host_val = system_info.get("hostname", "Unknown")
 
+        if not response.ok:
+            log_event(f"[ERROR] Server rejected telemetry at {API_URL} | Status: {response.status_code} | Host: {host_val}")
+            return False
         log_event(
             f"[INFO] Sent telemetry to {API_URL} | Status: {response.status_code} | "
             f"Host: {host_val} | CPU: {cpu_val}% | RAM: {ram_val}% | GPU: {gpu_str}"
         )
+        return True
     except Exception as e:
         log_event(f"[ERROR] Error sending data to {API_URL}: {e}")
+        return False
 
 def send_offline_signal():
     """Send immediate offline state signal to backend API on shutdown/logoff."""
@@ -512,10 +544,40 @@ def _get_daily_uptime():
             pass
         return None, None, None, None
 
+LOCK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent.lock")
+
+
+def _acquire_loop_lock():
+    """Let only one reporting loop run per install folder.
+
+    Returns the open file (keep it referenced; the OS releases the lock when the
+    process ends, even after a crash), or None if another loop holds it.
+    """
+    handle = open(LOCK_FILE, "a+")
+    try:
+        if platform.system() == "Windows":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except OSError:
+        handle.close()
+        return None
+
+
 if __name__ == "__main__":
-    _bootstrap_agent()
     run_once = "--once" in sys.argv
+    if not AGENT_TOKEN:
+        log_event("[ERROR] NEXUSGRID_AGENT_TOKEN is not set. The server will reject this machine's reports.")
+    if not run_once:
+        _loop_lock = _acquire_loop_lock()
+        if _loop_lock is None:
+            sys.exit(0)  # Already running; the scheduled task retries every minute.
     while True:
+        sent = False
         try:
             system_info = get_system_info()
             if system_info:
@@ -532,9 +594,9 @@ if __name__ == "__main__":
                     system_info["today_uptime_formatted"] = today_up_fmt
                     system_info["today_date"] = today_date
                     
-                send_data_to_api(system_info)
+                sent = send_data_to_api(system_info)
         except Exception as e:
             log_event(f"[ERROR] Agent loop iteration failed: {e}")
         if run_once:
-            break
+            sys.exit(0 if sent else 1)
         time.sleep(SLEEP_INTERVAL)
