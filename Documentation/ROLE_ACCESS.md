@@ -20,16 +20,16 @@ return **403**.
 |---|---|---|---|---|
 | Home (`/app`) | **Attention**: labs needing attention, stale and unassigned work, accounts waiting for access, money pending and spent this month | **Work queue**: open faults by urgency, pending requests, offline machines, all in my labs | **My labs**: health of each lab, progress of what I reported | **Waiting for access** screen |
 | Layout (`/app/layout`, `/app/layout/:id`) | Whole estate. Create, move, rename, delete, copy/paste, undo/redo, quick build, network view, QR sheet, lab assignments | Lands in my labs. Create, move, rename, delete **devices** inside my labs (admins are notified); copy/paste, undo/redo, quick build of devices, network view, QR sheet | Lands in my labs. View only, network view, QR sheet | — |
-| Machine (`/app/system/:itemId`) | Any machine: live metrics, history, uptime, faults, requests, status change, QR | Machines in my labs: same as Admin | Machines in my labs: status, current health summary, open faults, report an issue, QR | — |
+| Machine (`/app/system/:itemId`) | Any machine: live metrics, history, uptime, sign-in and app history, remote actions and their log, reset agent, faults, requests, status change, QR | Machines in my labs: same as Admin, except reset agent; actions need permission | Machines in my labs: status, current health summary, open faults, report an issue, QR | — |
 | Issues (`/app/issues`), Faults tab | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit/delete while unresolved; rate the fix (1–5) or file a complaint once resolved | — |
 | Issues, Resources needed tab (raised by incharges for lab machines) | All. Fulfil/deny with cost and quantity, delete | My labs. Fulfil/deny, or forward to the administrators | My own. Raise (my labs), edit/delete while pending | — |
 | Requests (`/app/requests`), Equipment for staff tab (laptop, desktop, component for official use) | All, with a count per status. Export one list (PDF/CSV), change status of one or many with a note, delete | My own. Raise, edit/withdraw while pending | My own. Raise, edit/withdraw while pending | — |
 | Requests, Lab resources tab (forwarded, or raised by assistants) | All. Fulfil/deny with cost and quantity, delete | My labs + my own. Raise; the decision is the administrators' | — | — |
 | Maintenance (`/app/maintenance`) | All scheduled checks. Schedule, edit, pause/resume, delete | Checks in my labs. Log the current period's check (today) | Checks in my labs, view only | — |
-| Machines list (`/app/machines`) | All monitored machines, offline first | Machines in my labs, offline first | — | — |
+| Machines list (`/app/machines`) | All monitored machines, offline first. Run remote actions, action log | Machines in my labs, offline first. Run remote actions if permitted, action log | — | — |
 | Reports (`/app/reports`) | Estate trends, PC status, replacement cost, budget, staff activity, task sheets, maintenance summary, Lab Assistant performance leaderboard, PDF/CSV | My task sheet, maintenance summary for my labs, my own performance score and rank | — | — |
-| People (`/app/people`) | Create account (role + optional lab assignments in one step), change role, assign/revoke labs, delete account, lab coverage | — | — | — |
-| Settings (`/app/settings`) | Monitoring thresholds, assignment limits | — | — | — |
+| People (`/app/people`) | Create account (role + optional lab assignments in one step), change role, allow an assistant to run remote actions, assign/revoke labs, delete account, lab coverage | — | — | — |
+| Settings (`/app/settings`) | Monitoring thresholds, sign-in/app history and its retention, remote actions switch, assignment limits | — | — | — |
 | Profile (`/app/profile`) | Own account | Own account | Own account | Own account |
 | Notifications (header) | Own. Broadcast to everyone | Own | Own | — |
 | Scan QR (nav) | Opens any machine | Opens machines in my labs | Opens machines in my labs | — |
@@ -84,6 +84,10 @@ means filtered to my labs (Admin: everything).
 | `monitoring/?item_id=` (latest snapshot) | yes | scoped | scoped, without process list and logged-in users | 403 |
 | `monitoring/history`, `uptime`, `analytics/*` | yes | scoped | 403 | 403 |
 | `monitoring/config/` | yes | 403 | 403 | 403 |
+| `monitoring/activity/` (sign-ins and apps) | yes | scoped | 403 | 403 |
+| `monitoring/agent-reset/` POST | yes | 403 | 403 | 403 |
+| `remote-actions/` GET (log) | all | scoped | 403 | 403 |
+| `remote-actions/` POST (403 for everyone while switched off) | yes | scoped, with permission | 403 | 403 |
 | `reports/`, `reports/details/` | yes | scoped (asked-for lab must be mine) | 403 | 403 |
 | `reports/maintenance-summary/` | yes | own work or one of my labs | 403 | 403 |
 | `maintenance/plans/` GET | all | scoped | scoped | 403 |
@@ -99,7 +103,9 @@ means filtered to my labs (Admin: everything).
 | `privileges/config/` | yes | 403 | 403 | 403 |
 | `/api/system-status/` (legacy telemetry dump) | yes | 403 | 403 | 403 |
 | `/api/agent/*` downloads | yes (or agent token) | yes (or agent token) | 403 | 403 |
-| `/api/ingest/`, `/api/offline/` | agent token only (unchanged) | | | |
+| `/api/ingest/`, `/api/offline/`, `/api/agent/commands/*` | the computer's own token (shared token only for telemetry from computers not enrolled) | | | |
+| `/api/agent/update/` | an enrolled computer's own token only | | | |
+| `/api/agent/enroll/` | enrolment token only | | | |
 
 ## Decisions and their reasons
 
@@ -126,6 +132,11 @@ means filtered to my labs (Admin: everything).
   Their machine page keeps current health and the report actions they use
   when scanning a QR code. Process lists and logged-in user names are removed
   from what they receive.
+- **Remote actions need three things**: the switch in Settings, permission on the
+  assistant's account, and the computer being in one of their labs. Actions are a
+  fixed list, never free-form commands, and every one is logged with who ran it.
+- **Sign-in and app history is personal data.** It is off by default, hidden from
+  incharges, and deleted after the number of days set in Settings.
 - **Assistants edit devices only.** Before, the "assigned subtree" included the
   floor and building above an assigned room, so an assistant could rename or
   force-delete a building and every lab in it. Rooms, floors and buildings are

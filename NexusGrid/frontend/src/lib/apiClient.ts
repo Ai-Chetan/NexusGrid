@@ -3,7 +3,8 @@ import { getCSRFToken } from '@/utils/csrf';
 import type {
   ContactRequest, FaultCreateRequest, FaultStatusUpdateRequest, HomePayload, Lab, LabAssignment,
   LayoutItemCreateRequest, LayoutItemUpdateRequest, LayoutTreeNode, LayoutView, ListResponse, MaintenancePlan,
-  MaintenancePlanInput, MeResponse,
+  MachineActivityRow, MaintenancePlanInput, MeResponse, MonitoringConfigUpdateRequest, PaginatedResponse,
+  RemoteActionKind, RemoteActionResult, RemoteActionRow,
   ResourceCreateRequest, ResourceStatusUpdateRequest, EquipmentInput, EquipmentStatus, SimpleSystem, UserUpdateRequest,
 } from '@/types';
 
@@ -167,11 +168,18 @@ export const labsApi = {
 export const monitoringApi = {
   machines: () => apiClient.get('/monitoring/').then((r) => r.data),
   getConfig: () => apiClient.get('/monitoring/config/'),
-  updateConfig: (data: {
-    heartbeat_interval_minutes?: number;
-    offline_detection_threshold_minutes?: number;
-    max_log_retention_days?: number;
-  }) => apiClient.patch('/monitoring/config/', data),
+  updateConfig: (data: MonitoringConfigUpdateRequest) => apiClient.patch('/monitoring/config/', data),
+  activity: (params: { item_id: number; kind: 'login' | 'app'; page: number; search?: string }) =>
+    apiClient.get<PaginatedResponse<MachineActivityRow>>('/monitoring/activity/', { params }).then((r) => r.data),
+  /** Lets the installer enrol this machine again. */
+  resetAgent: (itemId: number) => apiClient.post('/monitoring/agent-reset/', { item_id: itemId }),
+};
+
+export const remoteActionsApi = {
+  list: (params: { item_id?: number; page: number; search?: string }) =>
+    apiClient.get<PaginatedResponse<RemoteActionRow>>('/remote-actions/', { params }).then((r) => r.data),
+  run: (data: { action: RemoteActionKind; message: string; system_ids: number[] }) =>
+    apiClient.post<RemoteActionResult>('/remote-actions/', data).then((r) => r.data),
 };
 
 // ─── People & assignments (admin) ─────────────────────────────────────────────

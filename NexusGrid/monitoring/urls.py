@@ -4,6 +4,10 @@ from . import views
 urlpatterns = [
     path('system-status/', views.system_status_api, name='monitoring_system_status'),
     path('ingest/', views.ingest_system_info, name='monitoring_ingest'),
+    path('agent/enroll/', views.enroll_agent, name='monitoring_agent_enroll'),
+    path('agent/update/', views.agent_update, name='monitoring_agent_update'),
+    path('agent/commands/', views.agent_commands, name='monitoring_agent_commands'),
+    path('agent/commands/<int:pk>/result/', views.agent_command_result, name='monitoring_agent_command_result'),
     path('offline/', views.mark_system_offline, name='monitoring_mark_offline'),
 
     # Remote agent & installer API endpoints

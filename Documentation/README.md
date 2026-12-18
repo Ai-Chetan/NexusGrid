@@ -70,6 +70,8 @@ The goal of NexusGrid is simple: help administrators, lab incharges and lab assi
 - Yearly, monthly, daily, and intraday analytics.
 - Configurable monitoring thresholds and retention settings.
 - Automatic online and offline state detection.
+- Optional sign-in and app history per computer, deleted automatically after a set number of days.
+- Optional remote actions on one or many computers: message, lock, log off, restart, shut down, clear temporary files. Limited to the assistant's own labs and fully logged.
 
 ### Fault Management
 
@@ -137,7 +139,8 @@ The goal of NexusGrid is simple: help administrators, lab incharges and lab assi
 - Windows installer download endpoint.
 - Linux installer download endpoint.
 - Status endpoint for monitored hosts.
-- Ingest endpoint for telemetry submission (authenticated by the enrolment token; installers verify a pinned checksum of the agent script before running it).
+- Ingest endpoint for telemetry submission. Each computer has its own token after enrolment; installers verify a pinned checksum of the agent script.
+- Signed automatic agent updates, with automatic return to the previous version if a new one does not work.
 
 ## Main User Flow
 

@@ -1,8 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Save, Clock, AlertTriangle, Archive, RefreshCw, MousePointerClick } from 'lucide-react';
+import { Loader2, Save, Clock, AlertTriangle, Archive, RefreshCw, Power, UserRoundSearch } from 'lucide-react';
 import { monitoringApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import type { MonitoringConfig } from '@/types';
+import type { MonitoringConfig, MonitoringConfigUpdateRequest } from '@/types';
 import toast from 'react-hot-toast';
 import { useState, useEffect } from 'react';
 
@@ -54,17 +54,23 @@ export default function MonitoringConfigPanel() {
   const [heartbeatInterval, setHeartbeatInterval] = useState<number>(5);
   const [offlineThreshold, setOfflineThreshold] = useState<number>(15);
   const [maxLogRetentionDays, setMaxLogRetentionDays] = useState<number>(90);
+  const [trackActivity, setTrackActivity] = useState(false);
+  const [activityDays, setActivityDays] = useState<number>(30);
+  const [remoteActions, setRemoteActions] = useState(false);
 
   useEffect(() => {
     if (config) {
       setHeartbeatInterval(config.heartbeat_interval_minutes);
       setOfflineThreshold(config.offline_detection_threshold_minutes);
       setMaxLogRetentionDays(config.max_log_retention_days);
+      setTrackActivity(config.track_activity);
+      setActivityDays(config.activity_retention_days);
+      setRemoteActions(config.remote_actions_enabled);
     }
   }, [config]);
 
   const mutation = useMutation({
-    mutationFn: (data: Record<string, number>) => monitoringApi.updateConfig(data),
+    mutationFn: (data: MonitoringConfigUpdateRequest) => monitoringApi.updateConfig(data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['monitoring-config'] });
       toast.success('Monitoring configuration saved.');
@@ -77,7 +83,10 @@ export default function MonitoringConfigPanel() {
   const hasChanges = config && (
     heartbeatInterval !== config.heartbeat_interval_minutes ||
     offlineThreshold !== config.offline_detection_threshold_minutes ||
-    maxLogRetentionDays !== config.max_log_retention_days
+    maxLogRetentionDays !== config.max_log_retention_days ||
+    trackActivity !== config.track_activity ||
+    activityDays !== config.activity_retention_days ||
+    remoteActions !== config.remote_actions_enabled
   );
 
   const handleSave = () => {
@@ -85,6 +94,9 @@ export default function MonitoringConfigPanel() {
       heartbeat_interval_minutes: heartbeatInterval,
       offline_detection_threshold_minutes: offlineThreshold,
       max_log_retention_days: maxLogRetentionDays,
+      track_activity: trackActivity,
+      activity_retention_days: activityDays,
+      remote_actions_enabled: remoteActions,
     });
   };
 
@@ -163,6 +175,37 @@ export default function MonitoringConfigPanel() {
             onChange={(e) => setMaxLogRetentionDays(Math.max(7, Number(e.target.value)))}
           />
         </label>
+      </SettingCard>
+
+      <SettingCard
+        icon={UserRoundSearch}
+        label="Sign-in and app history"
+        description="Records who signs in on each lab computer, when, and which apps they run. Visible to administrators and the lab's assistants."
+      >
+        <div className="space-y-3">
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <input type="checkbox" checked={trackActivity} onChange={(e) => setTrackActivity(e.target.checked)} /> Record it
+          </label>
+          {trackActivity && (
+            <p className="text-xs text-amber-700 dark:text-amber-400">This is personal data. Tell students and staff before switching it on, and check that your institution allows it.</p>
+          )}
+          <label className="block">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Delete after (days)</span>
+            <input type="number" className="input mt-1 w-32" min={1} max={365} value={activityDays}
+              onChange={(e) => setActivityDays(Math.min(365, Math.max(1, Number(e.target.value))))} />
+          </label>
+        </div>
+      </SettingCard>
+
+      <SettingCard
+        icon={Power}
+        label="Remote actions"
+        description="Message, lock, log off, restart, shut down and clear temporary files. Off here means off for everyone, including actions still waiting."
+      >
+        <label className="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" checked={remoteActions} onChange={(e) => setRemoteActions(e.target.checked)} /> Allow remote actions
+        </label>
+        <p className="text-xs text-slate-500 mt-2">Administrators can run them anywhere. Assistants need permission, given under People &amp; access → Role.</p>
       </SettingCard>
 
       {/* Save bar */}

@@ -1,3 +1,4 @@
 # Development-only tooling (not installed in production).
 django-extensions==4.1
 pip-audit==2.10.0
+cryptography==51.0.1  # signs and verifies agent updates

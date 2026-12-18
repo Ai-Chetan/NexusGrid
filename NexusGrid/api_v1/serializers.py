@@ -5,7 +5,8 @@ from login_manager.models import User
 from system_layout.models import LayoutItem, Lab, MaintenancePlan, System, LabAssignment, PrivilegesConfig, MonitoringConfig, SYSTEM_TYPES, ALLOWED_CHILDREN
 from faults.models import FaultReport
 from resources.models import EquipmentRequest, ResourceRequest
-from monitoring.models import SystemInfo
+from monitoring.activity import ended_at as activity_ended_at
+from monitoring.models import MachineActivity, RemoteCommand, SystemInfo
 from api_v1.models import Notification
 
 
@@ -16,7 +17,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ['id', 'username', 'email', 'role', 'is_staff', 'is_superuser', 'date_joined', 'last_login', 'assigned_labs']
+        fields = ['id', 'username', 'email', 'role', 'is_staff', 'is_superuser', 'date_joined', 'last_login', 'can_run_actions', 'assigned_labs']
         read_only_fields = ['id', 'date_joined', 'last_login', 'is_staff', 'is_superuser']
 
     def get_assigned_labs(self, obj):
@@ -39,7 +40,15 @@ class UserSerializer(serializers.ModelSerializer):
 class UserUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ['role', 'email']
+        fields = ['role', 'email', 'can_run_actions']
+
+    def validate(self, attrs):
+        role = attrs.get('role', self.instance.role)
+        if role != 'Lab Assistant':
+            if attrs.get('can_run_actions'):
+                raise serializers.ValidationError({'can_run_actions': 'Only Lab Assistants can be given this permission.'})
+            attrs['can_run_actions'] = False
+        return attrs
 
 
 class NotificationSerializer(serializers.ModelSerializer):
@@ -324,8 +333,10 @@ class PrivilegesConfigSerializer(serializers.ModelSerializer):
 class MonitoringConfigSerializer(serializers.ModelSerializer):
     class Meta:
         model = MonitoringConfig
-        fields = ['heartbeat_interval_minutes', 'offline_detection_threshold_minutes', 'max_log_retention_days', 'updated_at']
+        fields = ['heartbeat_interval_minutes', 'offline_detection_threshold_minutes', 'max_log_retention_days',
+                  'track_activity', 'activity_retention_days', 'remote_actions_enabled', 'updated_at']
         read_only_fields = ['updated_at']
+        extra_kwargs = {'activity_retention_days': {'min_value': 1, 'max_value': 365}}
 
 
 class LabUpdateSerializer(serializers.ModelSerializer):
@@ -625,6 +636,46 @@ class SystemInfoSummarySerializer(SystemInfoSerializer):
     class Meta(SystemInfoSerializer.Meta):
         fields = [f for f in SystemInfoSerializer.Meta.fields
                   if f not in ('top_processes', 'logged_in_users', 'users_count')]
+
+
+class MachineActivitySerializer(serializers.ModelSerializer):
+    ended_at = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MachineActivity
+        fields = ['id', 'username', 'app_name', 'started_at', 'ended_at']
+
+    def get_ended_at(self, obj):
+        return activity_ended_at(obj)
+
+
+class RemoteCommandSerializer(serializers.ModelSerializer):
+    action_label = serializers.CharField(source='get_action_display', read_only=True)
+    status = serializers.CharField(source='outcome', read_only=True)
+    item_id = serializers.IntegerField(source='system.layout_item_id', read_only=True, default=None)
+
+    class Meta:
+        model = RemoteCommand
+        fields = ['id', 'batch', 'hostname', 'item_id', 'action', 'action_label', 'message', 'requested_by_name',
+                  'created_at', 'status', 'detail']
+
+
+class RemoteActionInputSerializer(serializers.Serializer):
+    """Either system_ids or lab_id. There is no free-form command, by design."""
+    action = serializers.ChoiceField(choices=RemoteCommand.ACTION_CHOICES)
+    message = serializers.CharField(max_length=300, required=False, allow_blank=True, default='')
+    system_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, allow_empty=False, max_length=300)
+    lab_id = serializers.IntegerField(required=False, min_value=1)
+
+    def validate_message(self, value):
+        return ' '.join(''.join(c if c.isprintable() else ' ' for c in value).split())
+
+    def validate(self, attrs):
+        if ('system_ids' in attrs) == ('lab_id' in attrs):
+            raise serializers.ValidationError('Give either system_ids or lab_id.')
+        if attrs['action'] == 'message' and not attrs['message']:
+            raise serializers.ValidationError({'message': 'Write the message to show.'})
+        return attrs
 
 
 class LabAssignmentInputSerializer(serializers.Serializer):

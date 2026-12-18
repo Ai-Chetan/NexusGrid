@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
-import { Activity, Monitor, RefreshCw, Search } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Activity, Monitor, Power, RefreshCw, Search } from 'lucide-react';
 import { Meter } from '@/components/common/viz';
 import { monitoringApi } from '@/lib/api';
 import { cn, timeAgo } from '@/lib/utils';
 import PageHeader from '@/components/common/PageHeader';
 import ErrorState from '@/components/common/ErrorState';
 import EmptyState from '@/components/common/EmptyState';
+import { TabLinks } from '@/components/work/bits';
+import { ActionLog, RunActionModal } from '@/components/work/RemoteActions';
 import { useAbilities } from '@/lib/access';
 import type { MachineRow } from '@/types';
 
@@ -21,7 +23,11 @@ export default function MachinesPage() {
   const [search, setSearch] = useState('');
   const [state, setState] = useState<'all' | 'offline' | 'high'>('all');
   const [lab, setLab] = useState('');
-  const { data, isLoading, isError, refetch, isFetching, dataUpdatedAt } = useQuery<{ machines: MachineRow[] }>({
+  const [params] = useSearchParams();
+  const tab = params.get('tab') === 'actions' ? 'actions' : 'machines';
+  const [selected, setSelected] = useState<number[]>([]);     // system ids
+  const [acting, setActing] = useState(false);
+  const { data, isLoading, isError, refetch, isFetching, dataUpdatedAt } = useQuery<{ machines: MachineRow[]; can_run_actions: boolean }>({
     queryKey: ['machines'],
     queryFn: monitoringApi.machines,
     refetchInterval: 30_000,
@@ -37,6 +43,11 @@ export default function MachinesPage() {
     const q = search.trim().toLowerCase();
     return !q || m.hostname.toLowerCase().includes(q) || (m.ip_address ?? '').includes(q);
   });
+  const canAct = !!data?.can_run_actions;
+  const usable = shown.filter((m) => m.accepts_actions && m.system_id != null);
+  // Only what is on screen and can still take an action counts as selected.
+  const chosen = usable.filter((m) => selected.includes(m.system_id!));
+  const allChosen = usable.length > 0 && chosen.length === usable.length;
 
   return (
     <div className="space-y-4 animate-fade-in">
@@ -46,6 +57,8 @@ export default function MachinesPage() {
         description={isAdmin ? 'Every machine running the monitoring agent.' : 'Machines in your labs running the monitoring agent.'}
         actions={<button className="btn-ghost" onClick={() => refetch()} aria-label="Refresh"><RefreshCw className={cn('w-4 h-4', isFetching && 'animate-spin')} /></button>}
       />
+      <TabLinks tabs={[{ id: 'machines', label: 'Machines' }, { id: 'actions', label: 'Action log' }]} active={tab} />
+      {tab === 'actions' ? <div className="card overflow-hidden"><ActionLog /></div> : <>
       <div className="card p-3 flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-44">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -65,6 +78,16 @@ export default function MachinesPage() {
         )}
       </div>
 
+      {canAct && !!machines.length && (
+        <div className="card p-3 flex flex-wrap items-center gap-3 text-sm">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={allChosen} disabled={!usable.length} onChange={() => setSelected(allChosen ? [] : usable.map((m) => m.system_id!))} />
+            Select all shown ({usable.length})
+          </label>
+          <button className="btn-primary !py-1.5" disabled={!chosen.length} onClick={() => setActing(true)}><Power className="w-4 h-4" /> Action{chosen.length ? ` on ${chosen.length}` : ''}</button>
+          <span className="text-xs text-slate-500">Choose a lab above to act on a whole lab. Only computers that are online with the current agent can be selected.</span>
+        </div>
+      )}
       <div className="card overflow-hidden">
         {isError ? <ErrorState message="Could not load machines." onRetry={refetch} />
           : isLoading ? <p className="p-8 text-center text-sm text-slate-500">Loading…</p>
@@ -83,7 +106,7 @@ export default function MachinesPage() {
                             </span>
                             <div className="min-w-0">
                               <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{m.hostname}</p>
-                              <p className="text-xs text-slate-500 truncate">{m.lab_name ?? 'Not placed in a lab'}{m.ip_address ? ` · ${m.ip_address}` : ''}</p>
+                              <p className="text-xs text-slate-500 truncate">{m.lab_name ?? 'Not placed in a lab'}{m.ip_address ? ` · ${m.ip_address}` : ''}{m.agent_state === 'waiting' && ' · agent update waiting'}{m.agent_state === 'failed' && <span className="text-red-600 dark:text-red-400"> · agent update failed</span>}</p>
                             </div>
                           </div>
                           {m.state === 'online' ? (
@@ -101,12 +124,22 @@ export default function MachinesPage() {
                           </div>
                         </div>
                       );
-                      return <div key={m.hostname}>{m.item_id ? <Link to={`/app/system/${m.item_id}`} className="block">{row}</Link> : row}</div>;
+                      return (
+                        <div key={m.hostname} className="flex items-center">
+                          {canAct && (
+                            <input type="checkbox" className="ml-4 shrink-0" aria-label={`Select ${m.hostname}`} disabled={!m.accepts_actions || m.system_id == null}
+                              checked={chosen.includes(m)} onChange={(e) => setSelected((ids) => (e.target.checked ? [...ids, m.system_id!] : ids.filter((x) => x !== m.system_id)))} />
+                          )}
+                          <div className="flex-1 min-w-0">{m.item_id ? <Link to={`/app/system/${m.item_id}`} className="block">{row}</Link> : row}</div>
+                        </div>
+                      );
                     })}
                   </div>
                 )}
       </div>
       {dataUpdatedAt > 0 && <p className="text-xs text-slate-400 text-center">Updated {timeAgo(new Date(dataUpdatedAt).toISOString())} · refreshes every 30 seconds</p>}
+      </>}
+      {acting && <RunActionModal targets={chosen.map((m) => ({ id: m.system_id!, name: m.hostname }))} onClose={() => setActing(false)} onDone={() => setSelected([])} />}
     </div>
   );
 }

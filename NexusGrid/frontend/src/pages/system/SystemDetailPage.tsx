@@ -6,11 +6,11 @@
 import { Suspense, lazy, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, ChevronDown, Clock, Cpu, Download, HardDrive, MemoryStick, Monitor, Network, PackagePlus, QrCode, RefreshCw, Timer, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, Clock, Cpu, Download, HardDrive, KeyRound, MemoryStick, Monitor, Network, PackagePlus, Power, QrCode, RefreshCw, Timer, Zap } from 'lucide-react';
 import { Meter } from '@/components/common/viz';
 import { IconTile } from '@/components/common/PageHeader';
 import toast from 'react-hot-toast';
-import { apiError, faultsApi, layoutApi, resourcesApi } from '@/lib/api';
+import { apiError, faultsApi, layoutApi, monitoringApi, resourcesApi } from '@/lib/api';
 import { useAbilities } from '@/lib/access';
 import { cn, timeAgo } from '@/lib/utils';
 import ErrorState from '@/components/common/ErrorState';
@@ -19,6 +19,8 @@ import Modal from '@/components/common/Modal';
 import StatusBadge from '@/components/common/StatusBadge';
 import Sparkline from '@/components/common/Sparkline';
 import { RiskBadge, Section, Empty } from '@/components/work/bits';
+import { ActionLog, RunActionModal } from '@/components/work/RemoteActions';
+import ActivitySection from './ActivitySection';
 import { FaultStatusModal, ReportIssueModal, RequestStatusModal, type FaultLike, type RequestLike } from '@/components/work/WorkModals';
 import type { BreadcrumbItem, FaultReport, LayoutItem, MonitoringHistoryResponse, PaginatedResponse, ResourceRequest, SystemInfo } from '@/types';
 
@@ -80,7 +82,7 @@ export default function SystemDetailPage() {
   const id = Number(itemId);
   const qc = useQueryClient();
   const { canHandleFaults, canHandleRequests, canSetMachineStatus, canSeeTelemetryHistory, isAdmin, isAssistant, isIncharge } = useAbilities();
-  const [dialog, setDialog] = useState<null | 'qr' | 'issue' | 'fault' | 'request'>(null);
+  const [dialog, setDialog] = useState<null | 'qr' | 'issue' | 'fault' | 'request' | 'action' | 'reset'>(null);
   const [faultTarget, setFaultTarget] = useState<FaultLike | null>(null);
   const [requestTarget, setRequestTarget] = useState<RequestLike | null>(null);
   const [showUptime, setShowUptime] = useState(false);
@@ -128,6 +130,12 @@ export default function SystemDetailPage() {
     onError: (e) => toast.error(apiError(e, 'Could not update the status')),
   });
 
+  const resetAgent = useMutation({
+    mutationFn: () => monitoringApi.resetAgent(id),
+    onSuccess: () => { toast.success('Agent reset. Run the installer on the computer again.'); setDialog(null); qc.invalidateQueries({ queryKey: ['item-monitoring', id] }); },
+    onError: (e) => toast.error(apiError(e, 'Could not reset the agent')),
+  });
+
   if (!Number.isFinite(id)) return <ErrorState message="Invalid machine." />;
   if (isError) {
     return (error as { response?: { status?: number } })?.response?.status === 404
@@ -171,6 +179,12 @@ export default function SystemDetailPage() {
               <button className="btn-danger" onClick={() => setDialog('fault')}><AlertTriangle className="w-4 h-4" /> Report fault</button>
               <button className="btn-secondary" onClick={() => setDialog('request')}><PackagePlus className="w-4 h-4" /> Request</button>
             </>
+          )}
+          {system && item.item_type === 'computer' && latest?.can_run_actions && (
+            <button className="btn-secondary" disabled={!online || !latest.agent_enrolled} onClick={() => setDialog('action')}
+              title={!latest.agent_enrolled ? 'Install the current agent on this computer first' : online ? undefined : 'This computer is not reporting'}>
+              <Power className="w-4 h-4" /> Action
+            </button>
           )}
           {item.unique_code && <button className="btn-secondary" onClick={() => setDialog('qr')}><QrCode className="w-4 h-4" /> QR</button>}
           {canSetMachineStatus && system && (
@@ -237,6 +251,23 @@ export default function SystemDetailPage() {
         </Section>
       )}
 
+      {canSeeTelemetryHistory && latest && <ActivitySection itemId={id} tracked={!!latest.activity_tracked} enrolled={!!latest.agent_enrolled} />}
+
+      {canSeeTelemetryHistory && latest?.agent_enrolled && (
+        <Section title="Actions" action={isAdmin && (
+          <button className="btn-ghost !py-1 !px-2 text-xs" onClick={() => setDialog('reset')}><KeyRound className="w-3.5 h-3.5" /> Reset agent</button>
+        )}>
+          <ActionLog itemId={id} />
+          {latest.agent_version != null && (
+            <p className="px-5 py-2 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">
+              Agent version {latest.agent_version}
+              {latest.agent_state === 'waiting' && ' · an update is waiting; computers check about once an hour'}
+              {latest.agent_state === 'failed' && <span className="text-red-600 dark:text-red-400"> · the latest update did not work here, so this version was put back</span>}
+            </p>
+          )}
+        </Section>
+      )}
+
       {canSeeTelemetryHistory && latest && (
         <div className="card">
           <button className="w-full px-4 py-3 flex items-center justify-between text-sm font-semibold" onClick={() => setShowUptime((v) => !v)} aria-expanded={showUptime}>
@@ -274,6 +305,18 @@ export default function SystemDetailPage() {
       )}
 
       {dialog === 'qr' && item.unique_code && <QrDialog code={item.unique_code} title={item.name} location={location} onClose={() => setDialog(null)} />}
+      {dialog === 'action' && system && <RunActionModal targets={[{ id: system.id, name: item.name }]} onClose={() => setDialog(null)} />}
+      {dialog === 'reset' && (
+        <Modal open onClose={() => setDialog(null)} title={`Reset the agent on ${item.name}?`} size="sm">
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600 dark:text-slate-400">Do this when the computer was reinstalled or its token may have leaked. It stops reporting until the installer is run on it again.</p>
+            <div className="flex gap-2">
+              <button className="btn-secondary flex-1" onClick={() => setDialog(null)}>Cancel</button>
+              <button className="btn-danger flex-1" disabled={resetAgent.isPending} onClick={() => resetAgent.mutate()}>Reset</button>
+            </div>
+          </div>
+        </Modal>
+      )}
       <ReportIssueModal open={dialog === 'issue'} onClose={() => setDialog(null)} system={system} />
       <ReportIssueModal kind="fault" open={dialog === 'fault'} onClose={() => setDialog(null)} system={system} showRisk />
       <ReportIssueModal kind="resource" open={dialog === 'request'} onClose={() => setDialog(null)} system={system} />

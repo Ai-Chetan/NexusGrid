@@ -24,6 +24,9 @@ class User(AbstractUser):
         choices=Role.choices,
         db_index=True,
     )
+    # Lab Assistants only; administrators can always run actions.
+    # db_default keeps servers that run older code able to create accounts.
+    can_run_actions = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         ordering = ['username']

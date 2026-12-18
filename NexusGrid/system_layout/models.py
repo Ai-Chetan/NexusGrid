@@ -204,6 +204,18 @@ class MonitoringConfig(models.Model):
         default=90,
         help_text="Automatic purge threshold for monitoring logs older than this many days.",
     )
+    track_activity = models.BooleanField(
+        default=False,
+        help_text="Record who signs in on each machine and which apps they run.",
+    )
+    activity_retention_days = models.PositiveIntegerField(
+        default=30,
+        help_text="Sign-in and app history older than this many days is deleted.",
+    )
+    remote_actions_enabled = models.BooleanField(
+        default=False,
+        help_text="Allow remote actions (message, lock, log off, restart, shut down, clear temporary files).",
+    )
     updated_at = models.DateTimeField(auto_now=True)
     singleton_key = models.PositiveSmallIntegerField(default=1, unique=True, editable=False)
 

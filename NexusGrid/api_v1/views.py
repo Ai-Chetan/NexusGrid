@@ -28,7 +28,8 @@ from rest_framework.views import APIView
 from api_v1.models import Notification
 from faults.models import FaultReport, ResolutionFeedback
 from login_manager.models import Role, User
-from monitoring.models import SystemCurrent, SystemInfo
+from monitoring import release, remote
+from monitoring.models import AgentCredential, MachineActivity, SystemCurrent, SystemInfo
 from resources.models import EquipmentRequest, ResourceRequest
 from system_layout.models import (
     ALLOWED_CHILDREN, SYSTEM_TYPES, Lab, LabAssignment, LayoutItem, MonitoringConfig, PrivilegesConfig, System,
@@ -44,8 +45,8 @@ from .serializers import (
     FaultStatusUpdateSerializer, lab_assistant_names, LabAssignmentCreateSerializer, LabAssignmentInputSerializer,
     LabAssignmentSerializer, LabSerializer, LabUpdateSerializer, LayoutItemCreateSerializer,
     LayoutItemSerializer, LayoutItemUpdateSerializer, MonitoringConfigSerializer,
-    MaintenancePlanInputSerializer, NotificationSerializer, PrivilegesConfigSerializer, ResolutionFeedbackSerializer, ResourceCreateSerializer,
-    ResourceForwardSerializer,
+    MachineActivitySerializer, MaintenancePlanInputSerializer, NotificationSerializer, PrivilegesConfigSerializer, ResolutionFeedbackSerializer, ResourceCreateSerializer,
+    RemoteActionInputSerializer, RemoteCommandSerializer, ResourceForwardSerializer,
     ResourceRequestSerializer, ResourceStatusUpdateSerializer, SystemInfoSerializer,
     SystemInfoSummarySerializer, SystemSerializer, UserSerializer, UserUpdateSerializer,
     user_lab_names,
@@ -2003,8 +2004,10 @@ MONITORING_CACHE_TTL = 30  # seconds
 
 def _machine_rows(scope):
     """Compact per-machine state for the Machines page (offline first)."""
-    systems = list(scope.systems(System.objects.select_related('lab')).exclude(host_name__isnull=True).exclude(host_name=''))
+    systems = list(scope.systems(System.objects.select_related('lab', 'layout_item')).exclude(host_name__isnull=True).exclude(host_name=''))
     by_key = {s.host_name.strip().lower(): s for s in systems}
+    enrolled = {c.hostname_key: c for c in AgentCredential.objects.all()}
+    latest = (release.current() or {}).get('version')
     current = SystemCurrent.objects.select_related('latest_info')
     if not scope.is_admin:
         current = current.filter(hostname_key__in=list(by_key))
@@ -2020,6 +2023,11 @@ def _machine_rows(scope):
             'lab_id': system.lab_id if system else None,
             'lab_name': system.lab.lab_name if system and system.lab_id else None,
             'item_id': system.layout_item_id if system else None,
+            'system_id': system.id if system else None,
+            # Same rule as remote.not_ready_reasons; the server checks again on use.
+            'accepts_actions': bool(system and system.layout_item and system.layout_item.item_type == 'computer'
+                                    and cur.hostname_key in enrolled and cur.health_state == SystemCurrent.STATE_ONLINE),
+            'agent_state': release.state(enrolled.get(cur.hostname_key), latest),
             'system_status': system.status if system else None,
             'ip_address': info.ip_address if info else None,
             'cpu': info.cpu_usage if info else None,
@@ -2066,6 +2074,12 @@ class MonitoringView(ScopedAPIView):
             serializer = SystemInfoSummarySerializer if request.user.role == INCHARGE else SystemInfoSerializer
             data = serializer(info).data
             data['health_state'] = current.health_state if current else None
+            agent = AgentCredential.objects.filter(hostname_key=hostname.lower()).first()
+            data['agent_enrolled'] = agent is not None
+            data['agent_version'] = agent.agent_version if agent else None
+            data['agent_state'] = release.state(agent, (release.current() or {}).get('version'))
+            data['can_run_actions'] = scope.can_run_actions
+            data['activity_tracked'] = MonitoringConfig.get_config().track_activity
             return Response(data)
 
         if request.user.role not in ADMIN_ASSISTANT:
@@ -2074,11 +2088,82 @@ class MonitoringView(ScopedAPIView):
         if cache_key:
             cached = cache.get(cache_key)
             if cached is not None:
-                return Response(cached)
+                return Response({**cached, 'can_run_actions': scope.can_run_actions})
         data = {'machines': _machine_rows(scope)}
         if cache_key:
             cache.set(cache_key, data, MONITORING_CACHE_TTL)
-        return Response(data)
+        return Response({**data, 'can_run_actions': scope.can_run_actions})
+
+
+class MachineActivityView(ScopedAPIView):
+    """Who was signed in on one machine (?kind=login), or which apps they ran (?kind=app)."""
+    roles = ADMIN_ASSISTANT
+
+    def get(self, request):
+        item_id = _int_or_none(request.GET.get('item_id'))
+        if item_id is None:
+            return Response({'detail': 'item_id is required.'}, status=400)
+        hostname = _device_hostname(_device_item(self.scope, item_id))
+        kind = MachineActivity.APP if request.GET.get('kind') == MachineActivity.APP else MachineActivity.LOGIN
+        qs = MachineActivity.objects.filter(hostname_key=hostname.lower(), kind=kind)
+        search = request.GET.get('search', '').strip()
+        if search:
+            qs = qs.filter(Q(username__icontains=search) | Q(app_name__icontains=search))
+        return _paginate(request, qs, lambda page: MachineActivitySerializer(page, many=True).data)
+
+
+class RemoteActionView(ScopedAPIView):
+    """GET: the action log. POST: run one action on some computers, or on a whole lab."""
+    roles = ADMIN_ASSISTANT
+
+    def get(self, request):
+        qs = self.scope.remote_commands().select_related('system')
+        item_id = _int_or_none(request.GET.get('item_id'))
+        if item_id is not None:
+            qs = qs.filter(hostname_key=_device_hostname(_device_item(self.scope, item_id)).lower())
+        search = request.GET.get('search', '').strip()
+        if search:
+            qs = qs.filter(Q(hostname__icontains=search) | Q(requested_by_name__icontains=search))
+        return _paginate(request, qs, lambda page: RemoteCommandSerializer(page, many=True).data)
+
+    def post(self, request):
+        if not self.scope.can_run_actions:
+            return Response({'detail': 'Remote actions are switched off, or you have not been given permission to run them.'}, status=403)
+        ser = RemoteActionInputSerializer(data=request.data)
+        if not ser.is_valid():
+            return Response(ser.errors, status=400)
+        data = ser.validated_data
+        if _rate_limit_exceeded(f'remote_action:{request.user.pk}', 20, 60):
+            return Response({'detail': 'Too many actions. Try again in a minute.'}, status=429)
+        in_scope = self.scope.systems(System.objects.filter(layout_item__item_type='computer', host_name__gt=''))
+        if 'lab_id' in data:
+            Scope.get_or_404(self.scope.labs(), pk=data['lab_id'])
+            systems = list(in_scope.filter(lab_id=data['lab_id']))
+        else:
+            ids = set(data['system_ids'])
+            systems = list(in_scope.filter(pk__in=ids))
+            if len(systems) != len(ids):
+                return Response({'detail': 'Not found.'}, status=404)
+        reasons = remote.not_ready_reasons(systems)
+        ready = [s for s in systems if s.id not in reasons]
+        skipped = [{'hostname': s.host_name, 'reason': reasons[s.id]} for s in systems if s.id in reasons]
+        if not ready:
+            return Response({'detail': 'None of these computers can take an action right now.', 'skipped': skipped}, status=400)
+        commands = remote.queue(ready, data['action'], data['message'], request.user)
+        logger.info('remote.action user=%s action=%s machines=%d batch=%s', request.user.username, data['action'], len(ready), commands[0].batch)
+        return Response({'queued': len(ready), 'skipped': skipped}, status=status.HTTP_201_CREATED)
+
+
+class AgentResetView(ScopedAPIView):
+    """Forget a machine's token, so the installer can enrol it again (after a reinstall or a leak)."""
+    roles = ADMIN_ONLY
+
+    def post(self, request):
+        hostname = _device_hostname(_device_item(self.scope, _int_or_none(request.data.get('item_id'))))
+        deleted, _ = AgentCredential.objects.filter(hostname_key=hostname.lower()).delete()
+        logger.info('agent.reset hostname=%s by=%s', hostname, request.user.username)
+        cache.delete(MONITORING_CACHE_KEY)
+        return Response({'reset': bool(deleted)})
 
 
 class MonitoringHistoryView(ScopedAPIView):

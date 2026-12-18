@@ -189,6 +189,25 @@ class Scope:
             return qs
         return qs.filter(requested_by=self.user) if self.role in LAB_STAFF else qs.none()
 
+    def remote_commands(self, qs: QuerySet | None = None) -> QuerySet:
+        """Admin: all. Assistant: actions on machines in my labs, and my own."""
+        from monitoring.models import RemoteCommand
+
+        qs = RemoteCommand.objects.all() if qs is None else qs
+        if self.is_admin:
+            return qs
+        if self.role == ASSISTANT:
+            return qs.filter(Q(system__lab_id__in=self.lab_ids) | Q(requested_by=self.user))
+        return qs.none()
+
+    @property
+    def can_run_actions(self) -> bool:
+        """Remote actions: switched on in Settings, and an Admin or a permitted Assistant."""
+        from system_layout.models import MonitoringConfig
+
+        permitted = self.is_admin or (self.role == ASSISTANT and self.user.can_run_actions)
+        return permitted and MonitoringConfig.get_config().remote_actions_enabled
+
     def monitored_hostname_keys(self) -> set[str] | None:
         """Lower-cased host names this user may see telemetry for (None = all)."""
         if self.is_admin:

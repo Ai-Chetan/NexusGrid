@@ -1,194 +1,109 @@
 #!/usr/bin/env bash
-# =======================================================
-#   NexusGrid Monitoring Script Installer (Linux)
-# =======================================================
+# NexusGrid agent installer (Linux with systemd). Run as root:
+#   sudo NEXUSGRID_AGENT_TOKEN=... bash install_monitoring.sh
+# Keep this file together with launcher.py and script.py. The agent then updates
+# itself (see launcher.py). Run this again to update launcher.py or repair.
+set -euo pipefail
 
-set -e
+SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TARGET="/opt/nexusgrid"            # owned by root, so ordinary users cannot change what root runs
+SERVICE="nexusgrid-monitoring"
+BASE_URL="${NEXUSGRID_BASE_URL:-https://nexusgrid.onrender.com}"
+# SHA-256 of the reviewed files. Written by sign_agent.py.
+SCRIPT_SHA256="c1548baf9fc476b3b13acf2db6af94856b74f057cc2ae3f77406bdde32d4aff8"
+LAUNCHER_SHA256="d1fc9d2710b653c7289bff8948d7cca3c08837fff7a71d4e8219342f53e83fa0"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
+fail() { echo "[ERROR] $*" >&2; exit 1; }
 
-echo "======================================================="
-echo "  NexusGrid Monitoring Script Installer (Linux)"
-echo "======================================================="
-echo ""
+[ "$EUID" -eq 0 ] || fail "Run this as root: sudo bash install_monitoring.sh"
+command -v systemctl >/dev/null || fail "This needs a Linux with systemd."
+command -v python3 >/dev/null || fail "Python 3 is not installed."
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || fail "Python 3.9 or newer is needed."
 
-# =======================================================
-# SERVER URL CONFIGURATION
-# To switch to hosted Render backend, set NEXUSGRID_BASE_URL:
-# NEXUSGRID_BASE_URL="https://nexusgrid.onrender.com"
-# =======================================================
-NEXUSGRID_BASE_URL="${NEXUSGRID_BASE_URL:-https://nexusgrid.onrender.com}"
-NEXUSGRID_BASE_URL="${NEXUSGRID_BASE_URL%/}"
-UPDATE_URL="${NEXUSGRID_BASE_URL}/api/agent/script.py?format=raw"
-export NEXUSGRID_INGEST_URL="${NEXUSGRID_BASE_URL}/api/ingest/"
-# Enrolled agents present the deployment token; downloads without it are rejected server-side.
-export NEXUSGRID_AGENT_TOKEN="${NEXUSGRID_AGENT_TOKEN:-}"
-if [ -z "$NEXUSGRID_AGENT_TOKEN" ]; then
-    echo "[ERROR] NEXUSGRID_AGENT_TOKEN is not set, so the server would reject this machine."
-    echo "Run:  NEXUSGRID_AGENT_TOKEN=your-token ./install_monitoring.sh"
-    exit 1
+TOKEN="${NEXUSGRID_AGENT_TOKEN:-}"
+if [ -z "$TOKEN" ] && [ -t 0 ]; then
+    read -r -p "Enrolment token: " TOKEN
 fi
-# Integrity pin: SHA-256 of the reviewed script.py. Downloads that do not
-# match are refused. Override only via a reviewed release process.
-EXPECTED_SCRIPT_SHA256="${NEXUSGRID_SCRIPT_SHA256:-eabe9655cbb3bd577dc79a7b940b14b8918e9e816904fdf99cb8503d2a5bd381}"
+[ -n "$TOKEN" ] || fail "No enrolment token was given. It is the server's NEXUSGRID_AGENT_TOKEN."
+matches() { [ "$(tr -d '\r' < "$SOURCE/$1" | sha256sum | awk '{print $1}')" = "$2" ] || fail "$1 does not match this installer. Get a fresh copy of the whole folder."; }
+matches script.py "$SCRIPT_SHA256"
+matches launcher.py "$LAUNCHER_SHA256"
+! grep -q '^PUBLIC_KEY = ""' "$SOURCE/launcher.py" \
+    || fail "There is no update key yet, so this computer could never be updated. Run sign_agent.py first (see its first lines)."
 
-echo "[SERVER] Target Backend: ${NEXUSGRID_BASE_URL}"
-echo ""
+echo "Server: $BASE_URL"
+echo "[1/4] Stopping any earlier agent..."
+systemctl disable --now "$SERVICE.timer" "$SERVICE.service" >/dev/null 2>&1 || true
+rm -f "/etc/systemd/system/$SERVICE.timer"
+for who in root "${SUDO_USER:-}"; do      # entries left by older installers
+    if [ -n "$who" ] && crontab -u "$who" -l 2>/dev/null | grep -qE 'NEXUSGRID_|nexusgrid_agent'; then
+        { crontab -u "$who" -l | grep -vE 'NEXUSGRID_|nexusgrid_agent' || true; } | crontab -u "$who" -
+    fi
+done
 
-# Step 1: Detect Python 3
-echo "[1/5] Checking Python 3 environment..."
-if command -v python3 &>/dev/null; then
-    PY_CMD="python3"
-elif command -v python &>/dev/null; then
-    PY_CMD="python"
+echo "[2/4] Installing to $TARGET ..."
+install -d -o root -g root -m 755 "$TARGET"
+for file in script.py launcher.py; do
+    tr -d '\r' < "$SOURCE/$file" > "$TARGET/$file"
+    chown root:root "$TARGET/$file"
+    chmod 644 "$TARGET/$file"
+done
+rm -f "$TARGET/update.json" "$TARGET/script.prev.py" "$TARGET/agent.healthy"      # left by earlier updates
+rm -rf "$TARGET/venv"
+has_packages() { "$1" -c 'import requests, psutil, cryptography' >/dev/null 2>&1; }
+if python3 -m venv "$TARGET/venv" >/dev/null 2>&1 \
+    && "$TARGET/venv/bin/python" -m pip install --quiet --disable-pip-version-check 'requests>=2.31' 'psutil>=5.9' 'cryptography>=42' \
+    && has_packages "$TARGET/venv/bin/python"; then
+    PYTHON="$TARGET/venv/bin/python"
 else
-    echo "[ERROR] Python 3 was not found. Please install python3 and pip."
-    exit 1
-fi
-
-echo "[OK] Using Python command: $($PY_CMD --version)"
-echo ""
-
-# Step 2: Fetch script.py. It only replaces the local copy if its checksum matches.
-echo "[2/5] Fetching monitoring script from server..."
-TMP_SCRIPT="$SCRIPT_DIR/script.py.tmp"
-file_sha256() { sha256sum < "$1" | awk '{print $1}'; }
-if command -v curl &>/dev/null; then
-    curl -s -f --max-time 30 -H "X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}" "$UPDATE_URL" -o "$TMP_SCRIPT" || rm -f "$TMP_SCRIPT"
-elif command -v wget &>/dev/null; then
-    wget -q --timeout=30 --header="X-Agent-Token: ${NEXUSGRID_AGENT_TOKEN}" "$UPDATE_URL" -O "$TMP_SCRIPT" || rm -f "$TMP_SCRIPT"
-fi
-if [ ! -f "$TMP_SCRIPT" ]; then
-    echo "[NOTE] Server offline or download refused. Using local script.py."
-elif [ "$(file_sha256 "$TMP_SCRIPT")" = "$EXPECTED_SCRIPT_SHA256" ]; then
-    mv "$TMP_SCRIPT" "$SCRIPT_DIR/script.py"
-    echo "[OK] Downloaded script.py."
-else
-    rm -f "$TMP_SCRIPT"
-    echo "[NOTE] The server has a different script.py than this installer expects. Keeping the local copy."
-fi
-ACTUAL_SHA256="$(file_sha256 "$SCRIPT_DIR/script.py")"
-if [ "$ACTUAL_SHA256" != "$EXPECTED_SCRIPT_SHA256" ]; then
-    echo "[ERROR] script.py checksum mismatch (expected $EXPECTED_SCRIPT_SHA256, got $ACTUAL_SHA256). Refusing to run."
-    exit 1
-fi
-echo "[OK] script.py checksum verified."
-echo ""
-
-# Step 3: Install required Python dependencies
-echo "[3/5] Installing / verifying required dependencies..."
-if $PY_CMD -m pip install --upgrade requests psutil &>/dev/null; then
-    echo "[OK] Dependencies verified (requests, psutil)."
-else
-    echo "[NOTE] Standard pip install failed. Trying with --break-system-packages..."
-    if $PY_CMD -m pip install --upgrade --break-system-packages requests psutil &>/dev/null; then
-        echo "[OK] Dependencies verified (requests, psutil) using --break-system-packages."
-    else
-        echo "[NOTE] Installing without upgrade flag..."
-        if $PY_CMD -m pip install requests psutil &>/dev/null; then
-            echo "[OK] Dependencies verified (requests, psutil)."
-        elif $PY_CMD -m pip install --break-system-packages requests psutil &>/dev/null; then
-            echo "[OK] Dependencies verified (requests, psutil) using --break-system-packages."
-        else
-            echo "[WARNING] pip install failed. Attempting fallback to system package manager..."
-            if command -v apt-get &>/dev/null; then
-                apt-get update -y && apt-get install -y python3-requests python3-psutil || true
-            elif command -v dnf &>/dev/null; then
-                dnf install -y python3-requests python3-psutil || true
-            elif command -v yum &>/dev/null; then
-                yum install -y python3-requests python3-psutil || true
-            fi
-            echo "[OK] Dependencies installation completed via system package manager or verified."
+    rm -rf "$TARGET/venv"
+    PYTHON="$(command -v python3)"
+    if ! has_packages "$PYTHON"; then
+        echo "      Using the system's own packages instead."
+        if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq python3-requests python3-psutil python3-cryptography >/dev/null
+        elif command -v dnf >/dev/null; then dnf install -y -q python3-requests python3-psutil python3-cryptography
+        elif command -v yum >/dev/null; then yum install -y -q python3-requests python3-psutil python3-cryptography
+        elif command -v zypper >/dev/null; then zypper -n -q install python3-requests python3-psutil python3-cryptography
         fi
     fi
+    has_packages "$PYTHON" || fail "Could not install the Python packages requests, psutil and cryptography."
 fi
-echo ""
 
-# Step 4: Run monitoring script immediately after installation
-echo "[4/5] Running monitoring script immediately..."
-if $PY_CMD "$SCRIPT_DIR/script.py" --once; then
-    FIRST_REPORT="YES"
-    echo "[OK] The server accepted the first report."
+echo "[3/4] Enrolling this computer..."
+NEXUSGRID_BASE_URL="$BASE_URL" NEXUSGRID_AGENT_TOKEN="$TOKEN" "$PYTHON" "$TARGET/script.py" --enroll \
+    || fail "Enrolment failed. The reason is above."
+# From here on the computer uses its own token, never the shared one.
+unset NEXUSGRID_AGENT_TOKEN NEXUSGRID_BASE_URL
+if "$PYTHON" "$TARGET/script.py" --once; then
+    RESULT="The server accepted the first report; this computer should show as online."
 else
-    FIRST_REPORT="NO (see agent.log)"
-    echo "[WARNING] The first report was not accepted. Check the server address and token, and see agent.log."
+    RESULT="The first report was not accepted: see $TARGET/agent.log"
 fi
-echo ""
 
-# Step 5: Configure persistence for system restart
-echo "[5/5] Setting up automatic run on system restart / boot..."
-
-SERVICE_NAME="nexusgrid-monitoring"
-SYSTEMD_SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-PY_PATH="$(command -v "$PY_CMD")"
-
-# Keep the token out of unit files, crontabs and process lists.
-ENV_FILE="$SCRIPT_DIR/nexusgrid_agent.env"
-rm -f "$ENV_FILE"
-(umask 077; cat <<EOF > "$ENV_FILE"
-NEXUSGRID_BASE_URL='${NEXUSGRID_BASE_URL}'
-NEXUSGRID_INGEST_URL='${NEXUSGRID_INGEST_URL}'
-NEXUSGRID_AGENT_TOKEN='${NEXUSGRID_AGENT_TOKEN}'
-EOF
-)
-
-if [ "$EUID" -eq 0 ] && command -v systemctl &>/dev/null; then
-    echo "[OK] Root permissions detected. Configuring systemd service & timer..."
-    # Run unprivileged: telemetry needs no root.
-    id nexusgrid-agent &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin nexusgrid-agent || true
-
-    # Updates come only from re-running this installer, which checks the checksum.
-    cat <<EOF > "$SYSTEMD_SERVICE_FILE"
+echo "[4/4] Starting the agent, now and at every startup..."
+cat > "/etc/systemd/system/$SERVICE.service" <<EOF
 [Unit]
-Description=NexusGrid System Monitoring Service
+Description=NexusGrid agent
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=oneshot
-User=nexusgrid-agent
-WorkingDirectory=$SCRIPT_DIR
-EnvironmentFile=$ENV_FILE
-ExecStart="$PY_PATH" "$SCRIPT_DIR/script.py" --once
-EOF
-
-    SYSTEMD_TIMER_FILE="/etc/systemd/system/${SERVICE_NAME}.timer"
-    cat <<EOF > "$SYSTEMD_TIMER_FILE"
-[Unit]
-Description=Run NexusGrid Monitoring Service every minute
-
-[Timer]
-OnBootSec=1min
-OnUnitActiveSec=60s
-AccuracySec=5s
+# Root: it has to see every user's apps and carry out restart, log-off and lock.
+ExecStart=$PYTHON $TARGET/launcher.py
+ExecStopPost=-$PYTHON $TARGET/script.py --offline
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
 
 [Install]
-WantedBy=timers.target
+WantedBy=multi-user.target
 EOF
-
-    systemctl daemon-reload
-    systemctl enable "${SERVICE_NAME}.timer"
-    systemctl restart "${SERVICE_NAME}.timer"
-    echo "[OK] Systemd timer enabled (runs every minute): ${SYSTEMD_TIMER_FILE}"
-else
-    echo "[NOTE] Non-root user or systemd not active. Setting up user Crontab..."
-
-    RUN_CMD="set -a; . '$ENV_FILE'; set +a; exec '$PY_PATH' '$SCRIPT_DIR/script.py'"
-    # "|| true": grep exits 1 on an empty crontab, which would stop the script.
-    { crontab -l 2>/dev/null | grep -vF "$SCRIPT_DIR/script.py" || true; echo "@reboot $RUN_CMD"; } | crontab -
-    # Replace a loop left by an earlier install, then start the new one now.
-    pkill -f -- "$SCRIPT_DIR/script.py" 2>/dev/null || true
-    nohup sh -c "$RUN_CMD" >/dev/null 2>&1 &
-    echo "[OK] Added an @reboot entry to the user crontab and started the agent."
-fi
-
-echo ""
-echo "======================================================="
-echo "  Installation Completed Successfully!"
-echo "  - Backend Server: ${NEXUSGRID_BASE_URL}"
-echo "  - First report accepted: ${FIRST_REPORT}"
-echo "  - Updates: re-run this installer"
-echo "  - Runs on system restart: YES"
-echo "  - Execution Frequency: EVERY MINUTE"
-echo "======================================================="
+systemctl daemon-reload
+systemctl enable "$SERVICE.service" >/dev/null 2>&1
+systemctl restart "$SERVICE.service"
+echo
+echo "Installed. $RESULT"
+echo "The agent updates itself from now on."
+echo "To remove: systemctl disable --now $SERVICE && rm -rf $TARGET /etc/systemd/system/$SERVICE.service"

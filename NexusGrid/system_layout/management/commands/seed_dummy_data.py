@@ -42,7 +42,7 @@ from django.utils import timezone
 from api_v1.models import Notification
 from faults.models import FaultReport, ResolutionFeedback
 from login_manager.models import User
-from monitoring.models import SystemCurrent, SystemInfo
+from monitoring.models import MachineActivity, RemoteCommand, SystemCurrent, SystemInfo
 from resources.models import EquipmentRequest, ResourceRequest
 from system_layout.models import (
     Lab, LabAssignment, LayoutItem, MaintenancePlan, MaintenanceVisit, MonitoringConfig, PrivilegesConfig, System,
@@ -293,7 +293,7 @@ class Command(BaseCommand):
         self.today = timezone.localtime(self.now, IST).date()
         self.start = self.today - timedelta(days=YEAR)
         models = (FaultReport, ResolutionFeedback, ResourceRequest, EquipmentRequest, MaintenancePlan, MaintenanceVisit,
-                  Notification, SystemInfo, LabAssignment)
+                  Notification, RemoteCommand, MachineActivity, SystemInfo, LabAssignment)
         with transaction.atomic(), manual_timestamps(*models):
             self.truncate()
             self.people()

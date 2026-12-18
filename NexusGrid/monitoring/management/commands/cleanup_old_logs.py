@@ -3,12 +3,12 @@ from datetime import timedelta
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from monitoring.models import SystemInfo
+from monitoring.models import MachineActivity, SystemInfo
 from system_layout.models import MonitoringConfig
 
 
 class Command(BaseCommand):
-    help = 'Delete SystemInfo records older than the configured max_log_retention_days.'
+    help = 'Delete telemetry and sign-in/app history older than the configured retention periods.'
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -26,9 +26,16 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        config = MonitoringConfig.get_config()
+        activity = MachineActivity.objects.filter(
+            last_seen_at__lt=timezone.now() - timedelta(days=max(1, config.activity_retention_days)))
+        if options['dry_run']:
+            self.stdout.write(self.style.WARNING(f'DRY RUN: Would delete {activity.count()} sign-in/app record(s).'))
+        else:
+            self.stdout.write(self.style.SUCCESS(f'Deleted {activity.delete()[0]} sign-in/app record(s).'))
+
         retention_days = options['retention_days']
         if retention_days is None:
-            config = MonitoringConfig.get_config()
             retention_days = config.max_log_retention_days
         retention_days = max(1, int(retention_days))
 

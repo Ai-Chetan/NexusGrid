@@ -140,16 +140,18 @@ function CreateAccount({ labs, onClose }: { labs: Lab[]; onClose: () => void }) 
 function ChangeRole({ user, onClose }: { user: User; onClose: () => void }) {
   const qc = useQueryClient();
   const [role, setRole] = useState<Role>(user.role);
+  const [canAct, setCanAct] = useState(user.can_run_actions);
+  const changed = role !== user.role || (role === 'Lab Assistant' && canAct !== user.can_run_actions);
   const losesLabs = role !== user.role && roleType(user.role) !== null && user.assigned_labs.length > 0;
   const mutation = useMutation({
-    mutationFn: () => usersApi.update(user.id, { role }),
+    mutationFn: () => usersApi.update(user.id, role === 'Lab Assistant' ? { role, can_run_actions: canAct } : { role }),
     onSuccess: (res) => {
       invalidate(qc);
       const revoked = res.data.revoked_assignments as number;
-      toast.success(revoked ? `Role changed; ${revoked} lab assignment(s) removed` : 'Role changed');
+      toast.success(revoked ? `Role changed; ${revoked} lab assignment(s) removed` : 'Saved');
       onClose();
     },
-    onError: (e) => toast.error(apiError(e, 'Could not change the role')),
+    onError: (e) => toast.error(apiError(e, 'Could not save')),
   });
   return (
     <Modal open onClose={onClose} title={`Role · ${user.username}`} size="sm">
@@ -157,6 +159,12 @@ function ChangeRole({ user, onClose }: { user: User; onClose: () => void }) {
         <select className="input" value={role} onChange={(e) => setRole(e.target.value as Role)} aria-label="Role">
           {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
         </select>
+        {role === 'Lab Assistant' && (
+          <label className="flex items-start gap-2 text-sm cursor-pointer">
+            <input type="checkbox" className="mt-1" checked={canAct} onChange={(e) => setCanAct(e.target.checked)} />
+            <span>Can run remote actions<span className="block text-xs text-slate-500">Message, lock, log off, restart, shut down and clear temporary files, on computers in their labs. Also needs “Remote actions” on in Settings.</span></span>
+          </label>
+        )}
         {losesLabs && (
           <p className="flex gap-2 text-sm text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 rounded-lg p-3">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /> Their lab assignments ({user.assigned_labs.join(', ')}) will be removed and they lose access to those labs immediately.
@@ -164,7 +172,7 @@ function ChangeRole({ user, onClose }: { user: User; onClose: () => void }) {
         )}
         <div className="flex gap-2">
           <button className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
-          <button className={cn('flex-1', losesLabs ? 'btn-danger' : 'btn-primary')} disabled={role === user.role || mutation.isPending} onClick={() => mutation.mutate()}>Save</button>
+          <button className={cn('flex-1', losesLabs ? 'btn-danger' : 'btn-primary')} disabled={!changed || mutation.isPending} onClick={() => mutation.mutate()}>Save</button>
         </div>
       </div>
     </Modal>
@@ -361,7 +369,7 @@ export default function PeoplePage() {
                           <p className="text-xs text-slate-500 truncate">{u.email} · joined {formatDate(u.date_joined)}</p>
                         </div>
                       </div>
-                      <span><RoleBadge role={u.role} /></span>
+                      <span className="flex flex-col items-start gap-1"><RoleBadge role={u.role} />{u.can_run_actions && <span className="text-[11px] text-slate-500">Can run actions</span>}</span>
                       <span className="flex flex-wrap gap-1 min-w-0">
                         {u.assigned_labs.length ? u.assigned_labs.slice(0, 3).map((l) => (
                           <span key={l} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[140px]">{l}</span>

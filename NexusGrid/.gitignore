@@ -104,6 +104,14 @@ docs
 agent.log
 uptime_state.json
 agent.lock
+agent.json
+agent.log.1
+agent.healthy
+launcher.lock
+update.json
+script.prev.py
+# Agent signing key: never commit it
+*.pem
 nexusgrid_agent.env
 **/daily_uptime.json
 # Stale tracked archive

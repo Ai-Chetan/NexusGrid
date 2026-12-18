@@ -1,7 +1,9 @@
+import hashlib
 import hmac
 import json
 import logging
 import os
+import secrets
 from datetime import timedelta
 from django.conf import settings
 from django.core.cache import cache
@@ -9,8 +11,10 @@ from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from django.utils import timezone
+from django.db import IntegrityError, transaction
 from django.db.models import Q
-from .models import SystemInfo, SystemCurrent
+from . import activity, release, remote
+from .models import AgentCredential, RemoteCommand, SystemInfo, SystemCurrent
 from system_layout.models import MonitoringConfig, System, LayoutItem, SYSTEM_TYPES
 
 logger = logging.getLogger(__name__)
@@ -36,15 +40,121 @@ def _agent_token_ok(request):
     return bool(expected) and hmac.compare_digest(supplied or '', expected)
 
 
+def _token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def _agent_gate(request):
-    """Fail closed: agents must present the shared deployment token (SEC-001)."""
+    """Fail closed (SEC-001). Returns (machine credential or None, error response or None).
+
+    A machine's own token identifies it. The shared enrolment token is still
+    accepted for telemetry from machines that have not enrolled yet.
+    """
+    supplied = request.headers.get('X-Agent-Token') or ''
+    credential = AgentCredential.objects.filter(token_hash=_token_hash(supplied)).first() if supplied else None
+    if credential:
+        return credential, None
     if not _expected_agent_token():
         logger.error('agent.auth.unconfigured path=%s', request.path)
-        return JsonResponse({'error': 'Agent token is not configured on the server.'}, status=503)
+        return None, JsonResponse({'error': 'Agent token is not configured on the server.'}, status=503)
     if not _agent_token_ok(request):
         logger.warning('agent.auth.rejected path=%s ip=%s', request.path, request.META.get('REMOTE_ADDR'))
-        return JsonResponse({'error': 'Unauthorized agent.'}, status=401)
-    return None
+        return None, JsonResponse({'error': 'Unauthorized agent.'}, status=401)
+    return None, None
+
+
+def _wrong_machine(credential, hostname):
+    """A machine may speak only for itself, and an enrolled one only with its own token."""
+    key = hostname.lower()
+    if credential.hostname_key == key if credential else not AgentCredential.objects.filter(hostname_key=key).exists():
+        return None
+    logger.warning('agent.auth.wrong_machine hostname=%s', hostname)
+    return JsonResponse({'error': 'This token does not belong to this machine.'}, status=403)
+
+
+def _json_object(request):
+    try:
+        data = json.loads(request.body)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+@csrf_exempt
+@require_POST
+def enroll_agent(request):
+    """Give a machine its own token, once. Re-enrolling needs an administrator to reset it."""
+    if not _expected_agent_token():
+        return JsonResponse({'error': 'Agent token is not configured on the server.'}, status=503)
+    if not _agent_token_ok(request):
+        return JsonResponse({'error': 'Wrong enrolment token.'}, status=401)
+    hostname = str((_json_object(request) or {}).get('hostname') or '').strip()
+    if not hostname or len(hostname) > 255:
+        return JsonResponse({'error': 'hostname is required'}, status=400)
+    token = secrets.token_urlsafe(32)
+    try:
+        with transaction.atomic():
+            AgentCredential.objects.create(hostname_key=hostname.lower(), token_hash=_token_hash(token))
+    except IntegrityError:
+        return JsonResponse({'error': 'This machine is already enrolled. An administrator can reset its agent on the machine page.'}, status=409)
+    logger.info('agent.enrolled hostname=%s', hostname)
+    return JsonResponse({'token': token}, status=201)
+
+
+@csrf_exempt
+@require_POST
+def agent_commands(request):
+    """A machine collects its waiting actions. Needs its own token, not the shared one."""
+    credential, denied = _agent_gate(request)
+    if denied:
+        return denied
+    if credential is None:
+        return JsonResponse({'error': 'This machine is not enrolled.'}, status=403)
+    if not MonitoringConfig.get_config().remote_actions_enabled:
+        return JsonResponse({'remote_actions': False, 'commands': []})
+    return JsonResponse({'remote_actions': True, 'commands': [
+        {'id': c.id, 'action': c.action, 'message': c.message, 'from': c.requested_by_name}
+        for c in remote.take(credential.hostname_key)
+    ]})
+
+
+@csrf_exempt
+@require_POST
+def agent_command_result(request, pk):
+    credential, denied = _agent_gate(request)
+    if denied:
+        return denied
+    data = _json_object(request)
+    if credential is None or data is None:
+        return JsonResponse({'error': 'Invalid request.'}, status=400)
+    updated = RemoteCommand.objects.filter(pk=pk, hostname_key=credential.hostname_key, status=RemoteCommand.SENT).update(
+        status=RemoteCommand.DONE if data.get('ok') is True else RemoteCommand.FAILED,
+        detail=str(data.get('detail') or '')[:300], finished_at=timezone.now(),
+    )
+    return JsonResponse({'status': 'ok'} if updated else {'error': 'No such action.'}, status=200 if updated else 404)
+
+
+@csrf_exempt
+@require_POST
+def agent_update(request):
+    """Offer a machine the latest signed agent, and note which version it runs.
+
+    The machine verifies the signature itself before using it.
+    """
+    credential, denied = _agent_gate(request)
+    if denied:
+        return denied
+    if credential is None:
+        return JsonResponse({'error': 'This machine is not enrolled.'}, status=403)
+    data = _json_object(request) or {}
+    version, failed = data.get('version'), data.get('failed', 0)
+    if not all(type(v) is int and 0 <= v < 10 ** 9 for v in (version, failed)):
+        return JsonResponse({'error': 'Invalid request.'}, status=400)
+    AgentCredential.objects.filter(pk=credential.pk).update(agent_version=version, failed_version=failed or None)
+    latest = release.current()
+    if latest is None or latest['version'] <= max(version, failed):
+        return JsonResponse({'update': None})
+    return JsonResponse({'update': latest})
 
 
 def _download_gate(request):
@@ -141,7 +251,7 @@ def system_status_api(request):
 @require_POST
 def ingest_system_info(request):
     """Agent endpoint: receives hardware metrics POSTed by a monitored machine."""
-    denied = _agent_gate(request)
+    credential, denied = _agent_gate(request)
     if denied:
         return denied
     # Content-Length first: accessing request.body above Django's own
@@ -188,6 +298,9 @@ def ingest_system_info(request):
         hostname = str(data.get('hostname') or '').strip()
         if not hostname or len(hostname) > 255:
             return JsonResponse({'error': 'hostname is required'}, status=400)
+        denied = _wrong_machine(credential, hostname)
+        if denied:
+            return denied
         _rate_limit_key = f'ingest:{hostname.lower()}'
         if (cache.get(_rate_limit_key) or 0) >= 120:
             return JsonResponse({'error': 'Ingest rate limit exceeded.'}, status=429)
@@ -326,7 +439,18 @@ def ingest_system_info(request):
         except Exception:
             logger.exception('agent.alert.failed hostname=%s', hostname)
 
-        return JsonResponse({'status': 'ok', 'debug': computed_today_uptime})
+        # Sign-in and app history: only while the administrator has it switched on,
+        # and only from machines that proved who they are.
+        if credential and config.track_activity and data.get('activity') is not None:
+            try:
+                activity.record(hostname.lower(), data['activity'])
+            except Exception:
+                logger.exception('agent.activity.failed hostname=%s', hostname)
+
+        return JsonResponse({'status': 'ok', 'debug': computed_today_uptime, 'settings': {
+            'track_activity': bool(credential and config.track_activity),
+            'remote_actions': bool(credential and config.remote_actions_enabled),
+        }})
     except Exception:
         logger.exception('agent.ingest.failed')
         return JsonResponse({'error': 'Invalid payload.'}, status=400)
@@ -337,10 +461,10 @@ def ingest_system_info(request):
 def mark_system_offline(request):
     """Shutdown hook: immediately marks a machine as offline/inactive.
 
-    Called by send_offline.bat when the PC shuts down or logs off.
+    Called by the agent (script.py --offline) when the PC shuts down.
     Expects JSON body: {"hostname": "<machine-hostname>"}
     """
-    denied = _agent_gate(request)
+    credential, denied = _agent_gate(request)
     if denied:
         return denied
     try:
@@ -351,7 +475,11 @@ def mark_system_offline(request):
         if not hostname or len(hostname) > 255:
             return JsonResponse({'error': 'hostname is required'}, status=400)
 
+        denied = _wrong_machine(credential, hostname)
+        if denied:
+            return denied
         hostname_key = hostname.lower()
+        activity.close_all(hostname_key)
         updated = SystemCurrent.objects.filter(hostname_key=hostname_key).update(
             health_state=SystemCurrent.STATE_OFFLINE,
         )
@@ -429,8 +557,8 @@ def download_windows_installer(request):
         'raw_download_url': f"{base_url}/api/agent/install/windows/?format=raw",
         'installer_filename': 'install_monitoring.bat',
         'install_command': 'cmd /c install_monitoring.bat',
-        'auto_start_mechanism': 'Windows Task Scheduler, or Registry Run if not permitted',
-        'instructions': 'Run install_monitoring.bat in Command Prompt on Windows client.'
+        'auto_start_mechanism': 'Windows Task Scheduler (runs as SYSTEM)',
+        'instructions': 'Copy the whole monitoring folder to the machine and run install_monitoring.bat as administrator.'
     }, json_dumps_params={'indent': 2})
 
 
@@ -457,9 +585,9 @@ def download_linux_installer(request):
         'script_url': f"{base_url}/api/agent/script.py",
         'raw_download_url': f"{base_url}/api/agent/install/linux/?format=raw",
         'installer_filename': 'install_monitoring.sh',
-        'install_command': 'chmod +x install_monitoring.sh && ./install_monitoring.sh',
-        'auto_start_mechanism': 'Systemd Service & User Crontab @reboot',
-        'instructions': 'Run chmod +x install_monitoring.sh && ./install_monitoring.sh on Linux client.'
+        'install_command': 'sudo bash install_monitoring.sh',
+        'auto_start_mechanism': 'systemd service',
+        'instructions': 'Copy the whole monitoring folder to the machine and run: sudo bash install_monitoring.sh'
     }, json_dumps_params={'indent': 2})
 
 

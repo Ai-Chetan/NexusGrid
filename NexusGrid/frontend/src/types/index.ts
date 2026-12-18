@@ -16,6 +16,8 @@ export interface User {
   is_superuser: boolean;
   date_joined: string;
   last_login: string | null;
+  /** Lab Assistants: may run remote actions (admins always may). */
+  can_run_actions: boolean;
   assigned_labs: string[];
 }
 
@@ -299,6 +301,7 @@ export interface ResourceStatusUpdateRequest {
 
 export interface UserUpdateRequest {
   role?: string;
+  can_run_actions?: boolean;
   email?: string;
 }
 
@@ -454,6 +457,9 @@ export interface MonitoringConfig {
   heartbeat_interval_minutes: number;
   offline_detection_threshold_minutes: number;
   max_log_retention_days: number;
+  track_activity: boolean;
+  activity_retention_days: number;
+  remote_actions_enabled: boolean;
   updated_at: string;
 }
 
@@ -461,6 +467,9 @@ export interface MonitoringConfigUpdateRequest {
   heartbeat_interval_minutes?: number;
   offline_detection_threshold_minutes?: number;
   max_log_retention_days?: number;
+  track_activity?: boolean;
+  activity_retention_days?: number;
+  remote_actions_enabled?: boolean;
 }
 
 // ─── Monitoring ───────────────────────────────────────────────────────────────
@@ -520,11 +529,20 @@ export interface SystemInfo {
   today_date: string | null;
   timestamp: string;
   health_state?: string | null;
+  /** The machine has its own token (the current agent is installed). */
+  agent_enrolled?: boolean;
+  agent_version?: number | null;
+  agent_state?: AgentState | null;
+  can_run_actions?: boolean;
+  activity_tracked?: boolean;
 }
 
 export interface MonitoringHistoryResponse {
   history: SystemInfo[];
 }
+
+/** The agent against the latest signed version. Null: the machine is not enrolled. */
+export type AgentState = 'current' | 'waiting' | 'failed' | 'unknown';
 
 /** One row of the Machines page (GET monitoring/). */
 export interface MachineRow {
@@ -534,6 +552,9 @@ export interface MachineRow {
   lab_id: number | null;
   lab_name: string | null;
   item_id: number | null;
+  system_id: number | null;
+  accepts_actions: boolean;
+  agent_state: AgentState | null;
   system_status: string | null;
   ip_address: string | null;
   cpu: number | null;
@@ -541,6 +562,36 @@ export interface MachineRow {
   disk: number | null;
   gpu: number | null;
   uptime_today: number | null;
+}
+
+/** Who was signed in, or which app they ran. ended_at is null while it is still going on. */
+export interface MachineActivityRow {
+  id: number;
+  username: string;
+  app_name: string;
+  started_at: string;
+  ended_at: string | null;
+}
+
+export type RemoteActionKind = 'message' | 'lock' | 'logoff' | 'restart' | 'shutdown' | 'clear_temp';
+
+export interface RemoteActionRow {
+  id: number;
+  batch: string;
+  hostname: string;
+  item_id: number | null;
+  action: RemoteActionKind;
+  action_label: string;
+  message: string;
+  requested_by_name: string;
+  created_at: string;
+  status: 'pending' | 'sent' | 'done' | 'failed' | 'expired' | 'no_reply';
+  detail: string;
+}
+
+export interface RemoteActionResult {
+  queued: number;
+  skipped: { hostname: string; reason: string }[];
 }
 
 // ─── Home (role-specific) ─────────────────────────────────────────────────────

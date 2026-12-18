@@ -51,7 +51,7 @@ The backend reads configuration from `.env`.
 - `CSRF_TRUSTED_ORIGINS`
 - `USE_REDIS` if Redis is available
 - `REDIS_HOST` and `REDIS_PORT` if Redis is used
-- `NEXUSGRID_AGENT_TOKEN` — shared token monitoring agents must present (`X-Agent-Token`); ingest fails closed when unset
+- `NEXUSGRID_AGENT_TOKEN` — enrolment token (`X-Agent-Token`). Installers use it once per computer to get that computer's own token; agent endpoints fail closed when unset
 - `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` — OTP/contact mail
 - `CONTACT_FORM_ENABLED` — set to `true` (with mail configured) to enable the landing contact form
 - `DJANGO_LOG_LEVEL` — logging verbosity
@@ -64,7 +64,7 @@ Important notes:
 - `DATABASE_URL` is required because the settings build the default database from it.
 - When the frontend is hosted separately, cross-site session auth requires the configured CORS and CSRF origins to match the deployment URLs. Production defaults are exact origins only — wildcard origin regexes are opt-in via `CORS_ALLOWED_ORIGIN_REGEXES`.
 - `ALLOWED_HOSTS` defaults to exact production hosts when `DEBUG=false` (localhost is only added when `DEBUG=true`).
-- Agent endpoints fail closed (503) until `NEXUSGRID_AGENT_TOKEN` is set on the server and on each enrolled host.
+- Agent endpoints fail closed (503) until `NEXUSGRID_AGENT_TOKEN` is set on the server.
 
 ## Build And Deployment
 
@@ -91,7 +91,8 @@ The main API prefix is `api/v1/`.
 - Equipment: list (with per-status counts), detail, and `equipment/status/` for one or many requests.
 - Reports: reports, maintenance summary, replacement costs, PC status.
 - Admin: staff activity, task sheet, budget summary.
-- Monitoring: current monitoring view, history, uptime, analytics, config.
+- Monitoring: current monitoring view, history, uptime, analytics, config, sign-in/app activity, agent reset.
+- Remote actions: `remote-actions/` (log, and run one action on `system_ids` or a whole `lab_id`).
 - Users: user list, create, detail, privileges stats, privileges config and assignment changes are Administrator only; lab staff can read their own active assignments.
 - Profile: update (current-password verified) and delete account (current password required).
 - Access rules live in `api_v1/access.py`: every view declares the roles it serves (undeclared = closed) and narrows querysets through `Scope` (assigned labs; out-of-scope ids return 404). The full role × endpoint table is in `ROLE_ACCESS.md`; `api_v1/tests/test_access.py` tests it.
@@ -100,14 +101,39 @@ The monitoring ingest API lives under `api/` and serves the remote agent. Ingest
 
 ## Monitoring Agent
 
-The agent code is in `monitoring/script.py`.
+The agent code is in `monitoring/script.py`. `monitoring/launcher.py` starts it and keeps it up to date.
 
 - It collects system telemetry with `psutil`.
 - It includes CPU, memory, disk, network, process, uptime, and GPU data when available.
-- It posts data to the ingest endpoint with the `X-Agent-Token` header taken from `NEXUSGRID_AGENT_TOKEN` in the environment, or from the `nexusgrid_config.bat` the Windows installer writes (`nexusgrid_agent.env` on Linux). The installers refuse to continue without a token.
-- It can be distributed through the downloadable agent and installer endpoints (token or staff session required). Installers verify a pinned SHA-256 of `script.py` (`NEXUSGRID_SCRIPT_SHA256`); update the pin in both installers for every reviewed agent release (`test_agent.py` fails if they differ). A download that does not match is discarded.
+- It runs as SYSTEM on Windows (scheduled task `NexusGridMonitoring`, plus `NexusGridOffline` at shutdown) and as root on Linux (systemd service `nexusgrid-monitoring`), from a folder only administrators can change (`C:\Program Files\NexusGrid`, `/opt/nexusgrid`).
+- Each computer enrols once with `NEXUSGRID_AGENT_TOKEN` (`/api/agent/enroll/`) and gets its own token, kept in `agent.json`, readable only by SYSTEM/root. The server stores its SHA-256. An enrolled computer is accepted only with its own token; computers not yet enrolled can still send telemetry with the shared one.
+- If a computer was reinstalled or its token leaked, an Administrator uses **Reset agent** on the machine page, then the installer is run again.
+- Windows install: copy the whole `monitoring` folder to the computer and run `install_monitoring.bat` as administrator (needs Python installed for all users). Linux: `sudo bash install_monitoring.sh`. Installing again repairs the agent and keeps its token. `stop_monitoring.bat` removes it on Windows.
+- Both installers check the pinned SHA-256 of `script.py` and `launcher.py`. `sign_agent.py` writes the pins; tests fail if they are out of date.
 - It reports once a minute. A lock file allows one reporting loop per install folder.
-- Enrolled machines do not update themselves: re-run the new installer on them. The agent must never download or run other code.
+
+### Releasing an agent update
+
+1. Change and test `monitoring/script.py`.
+2. On your own computer, from `NexusGrid/`: `python monitoring/sign_agent.py` (needs `requirements-dev.txt`). It asks for the key's passphrase, raises `VERSION`, writes `script.py.sig` and updates the pins.
+3. Commit, push and deploy. Computers that are on pick it up within about an hour.
+
+How it stays safe:
+
+- The signing key is created on the first run in `~/.nexusgrid/agent-signing-key.pem`, protected by a passphrase. It must never be on the server or in Git. Back it up: if it is lost, the only way to update is a new installer on every computer. If it and the passphrase are stolen, whoever has them controls every lab computer.
+- Each computer checks the signature against `PUBLIC_KEY` in its own `launcher.py`, and accepts only a higher `VERSION`. Control of the server or the repository is not enough to change what runs there.
+- A new version must get a report accepted. If it keeps stopping, or cannot report while the server is reachable, the previous one is put back and that version is not tried again there. Fix the problem and sign a new version.
+- `launcher.py` never updates itself. A change to it, or an agent that needs a new Python package, means running the installer again.
+- The Machines page shows where an update is waiting or failed.
+
+### Activity and remote actions
+
+Both are off until an Administrator switches them on in Settings (`MonitoringConfig.track_activity`, `remote_actions_enabled`).
+
+- Activity: the agent sends who is signed in and which programs they run with each report; `monitoring/activity.py` turns that into start/end rows (`MachineActivity`), accurate to about a minute. `cleanup_old_logs` deletes rows older than `activity_retention_days`.
+- Actions are a fixed list: message, lock, log off, restart, shut down, clear temporary files. There is no free-form command, and none should be added. `monitoring/remote.py` queues a `RemoteCommand`; the agent asks for work every 15 seconds, each command is handed out once and expires after 5 minutes.
+- The agent takes actions only over `https://` (or from this computer, for development). Log off, restart and shut down warn for 60 seconds first when someone is signed in.
+- Clear temporary files runs with the signed-in user's own rights, skips files newer than a day and never follows links.
 
 ## Data Model Highlights
 
@@ -120,6 +146,9 @@ The agent code is in `monitoring/script.py`.
 - `system_layout.MonitoringConfig` stores monitoring thresholds and retention.
 - `monitoring.SystemInfo` stores historical telemetry snapshots.
 - `monitoring.SystemCurrent` stores the latest known state for each host.
+- `monitoring.AgentCredential` stores the hash of each computer's token.
+- `monitoring.MachineActivity` stores sign-in and app history.
+- `monitoring.RemoteCommand` is the log of remote actions: who, what, where and the result.
 - `faults.FaultReport` stores issue reports and resolution details.
 - `resources.ResourceRequest` stores request and provisioning workflow data; `forwarded_at` means the decision is with the administrators.
 - `resources.EquipmentRequest` stores equipment staff want for their own official use.

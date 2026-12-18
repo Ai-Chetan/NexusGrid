@@ -76,6 +76,9 @@ urlpatterns = [
     path('monitoring/analytics/monthly/', views.AnalyticsMonthlyView.as_view(), name='api-analytics-monthly'),
     path('monitoring/analytics/daily/', views.AnalyticsDailyView.as_view(), name='api-analytics-daily'),
     path('monitoring/analytics/intraday/', views.AnalyticsIntradayView.as_view(), name='api-analytics-intraday'),
+    path('monitoring/activity/', views.MachineActivityView.as_view(), name='api-monitoring-activity'),
+    path('monitoring/agent-reset/', views.AgentResetView.as_view(), name='api-agent-reset'),
+    path('remote-actions/', views.RemoteActionView.as_view(), name='api-remote-actions'),
     path('monitoring/config/', views.MonitoringConfigView.as_view(), name='api-monitoring-config'),
 
     # People & assignments
