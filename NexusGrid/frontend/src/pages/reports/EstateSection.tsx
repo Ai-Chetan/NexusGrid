@@ -16,6 +16,15 @@ import type { LayoutChild, Lab, ReportsData, ReportsDetailData } from '@/types';
 
 const COLORS = ['#3b82f6', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#ec4899'];
 const PIE_COLORS = ['#3b82f6', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4'];
+// Same colour for the same meaning in every chart (they were handed out by position).
+const MEANING_COLORS: Record<string, string> = {
+  resolved: '#10b981', fulfilled: '#10b981', active: '#10b981', approved: '#10b981', issued: '#10b981',
+  unaddressed: '#ef4444', denied: '#ef4444', rejected: '#ef4444', 'non functional': '#ef4444', 'non-functional': '#ef4444',
+  'in progress': '#f59e0b', pending: '#f59e0b', scheduled: '#06b6d4', 'sent to management': '#06b6d4',
+  ignored: '#94a3b8', inactive: '#94a3b8',
+  hardware: '#8b5cf6', software: '#3b82f6', network: '#06b6d4',
+};
+const colorFor = (name: string, i: number) => MEANING_COLORS[name.toLowerCase()] ?? PIE_COLORS[i % PIE_COLORS.length];
 
 type ReportFilterParams = {
   building_id?: number;
@@ -89,6 +98,8 @@ export default function EstateSection() {
   const [appliedLab, setAppliedLab] = useState<number | ''>('');
   const [appliedStartDate, setAppliedStartDate] = useState('');
   const [appliedEndDate, setAppliedEndDate] = useState('');
+  // Names of the applied scope, fixed at Apply time (the dropdown lists follow the draft selection).
+  const [appliedNames, setAppliedNames] = useState<string[]>([]);
 
   const [exportingPdf, setExportingPdf] = useState(false);
 
@@ -131,12 +142,21 @@ export default function EstateSection() {
 
   // ── Apply filter handler ────────────────────────────────────────────────
   const handleApplyFilter = useCallback(() => {
+    if (draftStartDate && draftEndDate && draftEndDate < draftStartDate) {
+      toast.error('The end date is before the start date.');
+      return;
+    }
+    setAppliedNames([
+      draftBuilding ? buildings.find((b) => b.id === draftBuilding)?.name : undefined,
+      draftFloor ? floors.find((f) => f.id === draftFloor)?.name : undefined,
+      draftLab ? labsForFloor.find((l) => l.id === draftLab)?.lab_name : undefined,
+    ].filter((x): x is string => !!x));
     setAppliedBuilding(draftBuilding);
     setAppliedFloor(draftFloor);
     setAppliedLab(draftLab);
     setAppliedStartDate(draftStartDate);
     setAppliedEndDate(draftEndDate);
-  }, [draftBuilding, draftFloor, draftLab, draftStartDate, draftEndDate]);
+  }, [draftBuilding, draftFloor, draftLab, draftStartDate, draftEndDate, buildings, floors, labsForFloor]);
 
   // ── Clear filter handler ────────────────────────────────────────────────
   const handleClearFilter = useCallback(() => {
@@ -148,31 +168,19 @@ export default function EstateSection() {
     setAppliedBuilding('');
     setAppliedFloor('');
     setAppliedLab('');
+    setAppliedNames([]);
     setAppliedStartDate('');
     setAppliedEndDate('');
   }, []);
 
   // ── Scope label ─────────────────────────────────────────────────────────
   const scopeLabel = useMemo(() => {
-    const parts: string[] = [];
-    if (appliedBuilding) {
-      const b = buildings.find(b => b.id === appliedBuilding);
-      if (b) parts.push(b.name);
-    }
-    if (appliedFloor) {
-      const f = floors.find(f => f.id === appliedFloor);
-      if (f) parts.push(f.name);
-    }
-    if (appliedLab) {
-      const l = labsForFloor.find(l => l.id === appliedLab);
-      if (l) parts.push(l.lab_name);
-    }
+    const parts: string[] = [...appliedNames];
     if (appliedStartDate || appliedEndDate) {
-      const dateRange = [appliedStartDate, appliedEndDate].filter(Boolean).join(' → ');
-      if (dateRange) parts.push(dateRange);
+      parts.push(`${appliedStartDate || 'start'} to ${appliedEndDate || 'today'}`);
     }
     return parts.length ? parts.join(' › ') : null;
-  }, [appliedBuilding, appliedFloor, appliedLab, appliedStartDate, appliedEndDate, buildings, floors, labsForFloor]);
+  }, [appliedNames, appliedStartDate, appliedEndDate]);
 
   const gridStroke = dark ? '#334155' : '#e2e8f0';
   const tickFill = dark ? '#64748b' : '#94a3b8';
@@ -269,8 +277,11 @@ export default function EstateSection() {
         meta: [
           `Generated: ${detail.generated_at ? new Date(detail.generated_at).toLocaleString() : new Date().toLocaleString()}`,
           ...(appliedStartDate || appliedEndDate
-            ? [`Date Range: ${appliedStartDate || 'Start'} → ${appliedEndDate || 'End'}`]
+            ? [`Date Range: ${appliedStartDate || 'Start'} to ${appliedEndDate || 'End'}`]
             : []),
+          ...(['systems', 'faults', 'resources'] as const)
+            .filter((k) => detail.totals && detail.totals[k] > detail[k].length)
+            .map((k) => `Only the newest ${detail[k].length} of ${detail.totals![k]} ${k === 'resources' ? 'resource requests' : k === 'faults' ? 'fault reports' : 'systems'} are listed. Narrow the scope or dates to see the rest.`),
         ],
         stats: [
           { label: 'Active Systems', value: String(summary?.active_systems ?? 0), color: 'emerald' },
@@ -532,7 +543,7 @@ export default function EstateSection() {
               <PieChart>
                 <Pie data={faultByStatusData} cx="50%" cy="50%" innerRadius={48} outerRadius={70}
                   paddingAngle={3} dataKey="value" strokeWidth={0}>
-                  {faultByStatusData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
+                  {faultByStatusData.map((d, i) => <Cell key={d.name} fill={colorFor(d.name, i)} />)}
                 </Pie>
                 <Tooltip {...tooltipProps} />
                 <Legend iconType="circle" iconSize={7} wrapperStyle={legendStyle} />
@@ -547,7 +558,7 @@ export default function EstateSection() {
               <PieChart>
                 <Pie data={faultByTypeData} cx="50%" cy="50%" innerRadius={48} outerRadius={70}
                   paddingAngle={3} dataKey="value" strokeWidth={0}>
-                  {faultByTypeData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
+                  {faultByTypeData.map((d, i) => <Cell key={d.name} fill={colorFor(d.name, i)} />)}
                 </Pie>
                 <Tooltip {...tooltipProps} />
                 <Legend iconType="circle" iconSize={7} wrapperStyle={legendStyle} />
@@ -562,7 +573,7 @@ export default function EstateSection() {
               <PieChart>
                 <Pie data={resourceByStatusData} cx="50%" cy="50%" innerRadius={48} outerRadius={70}
                   paddingAngle={3} dataKey="value" strokeWidth={0}>
-                  {resourceByStatusData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
+                  {resourceByStatusData.map((d, i) => <Cell key={d.name} fill={colorFor(d.name, i)} />)}
                 </Pie>
                 <Tooltip {...tooltipProps} />
                 <Legend iconType="circle" iconSize={7} wrapperStyle={legendStyle} />
@@ -577,7 +588,7 @@ export default function EstateSection() {
               <PieChart>
                 <Pie data={systemByStatusData} cx="50%" cy="50%" innerRadius={48} outerRadius={70}
                   paddingAngle={3} dataKey="value" strokeWidth={0}>
-                  {systemByStatusData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
+                  {systemByStatusData.map((d, i) => <Cell key={d.name} fill={colorFor(d.name, i)} />)}
                 </Pie>
                 <Tooltip {...tooltipProps} />
                 <Legend iconType="circle" iconSize={7} wrapperStyle={legendStyle} />

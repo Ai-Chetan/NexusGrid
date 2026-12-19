@@ -72,6 +72,42 @@ export interface PdfReportOptions {
   fileName: string;
 }
 
+// ─── Text the built-in PDF fonts can print ─────────────────────────────────────
+// jsPDF's standard fonts only know Windows-1252. Anything else came out as garbage with broken
+// letter spacing ("₹500" printed as "¹ 5 0 0"). Common symbols are spelled out; other characters
+// (e.g. Devanagari, which jsPDF cannot shape even with an embedded font) become "?".
+const PDF_REPLACEMENTS: [RegExp, string][] = [
+  [/\u20B9/g, 'Rs. '], [/[\u2192\u27F6\u2794]/g, '->'], [/\u2190/g, '<-'], [/[\u2264]/g, '<='], [/[\u2265]/g, '>='],
+  [/\u00A0|\u202F/g, ' '], [/[\u2713\u2714]/g, 'v'], [/\u2022/g, '\u00B7'],
+];
+const WIN_1252_EXTRA = new Set('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ');
+
+export function pdfSafe(value: unknown): string {
+  let s = String(value ?? '');
+  for (const [re, to] of PDF_REPLACEMENTS) s = s.replace(re, to);
+  return Array.from(s.normalize('NFC'))
+    .map((ch) => {
+      const code = ch.codePointAt(0)!;
+      return code === 10 || code === 9 || (code >= 32 && code < 127) || (code >= 160 && code <= 255) || WIN_1252_EXTRA.has(ch) ? ch : '?';
+    })
+    .join('')
+    .replace(/\?{2,}/g, '?');
+}
+
+/** Make every string that reaches this document printable (see pdfSafe). */
+export function withPdfSafeText(doc: jsPDF): jsPDF {
+  const text = doc.text.bind(doc);
+  const split = doc.splitTextToSize.bind(doc);
+  const width = doc.getTextWidth.bind(doc);
+  const clean = (v: unknown) => (Array.isArray(v) ? v.map(pdfSafe) : pdfSafe(v));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (doc as any).text = (value: unknown, ...rest: unknown[]) => (text as any)(clean(value), ...rest);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (doc as any).splitTextToSize = (value: unknown, ...rest: unknown[]) => (split as any)(pdfSafe(value), ...rest);
+  doc.getTextWidth = (value: string) => width(pdfSafe(value));
+  return doc;
+}
+
 const A4 = { w: 595.28, h: 841.89 };
 const M = 42;
 const LINE_H = 10.5;
@@ -90,7 +126,7 @@ export function generatePdfReport(opts: PdfReportOptions) {
   const orientation = opts.orientation ?? 'portrait';
   const PAGE = orientation === 'landscape' ? { w: A4.h, h: A4.w } : A4;
   const CONTENT_W = PAGE.w - M * 2;
-  const doc = new jsPDF({ orientation, unit: 'pt', format: 'a4' });
+  const doc = withPdfSafeText(new jsPDF({ orientation, unit: 'pt', format: 'a4' }));
   const generatedAt = new Date().toLocaleString('en-IN', {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -151,13 +187,8 @@ export function generatePdfReport(opts: PdfReportOptions) {
     setText(SLATE_LIGHT);
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'normal');
-    doc.text('NexusGrid — Confidential & Proprietary', M, PAGE.h - 22);
+    doc.text('NexusGrid — Confidential', M, PAGE.h - 22);
     doc.text(`Page ${page}`, PAGE.w - M, PAGE.h - 22, { align: 'right' });
-
-    // Small brand mark
-    setText(BORDER);
-    doc.setFontSize(7);
-    doc.text('nexusgrid.io', PAGE.w / 2, PAGE.h - 22, { align: 'center' });
   };
 
   const ensure = (needed: number) => {
@@ -181,8 +212,9 @@ export function generatePdfReport(opts: PdfReportOptions) {
     setText(SLATE);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(11);
-    doc.text(opts.subtitle, M, y);
-    y += 16;
+    const sub: string[] = doc.splitTextToSize(opts.subtitle, CONTENT_W);
+    sub.forEach((line) => { doc.text(line, M, y); y += 14; });
+    y += 2;
   }
 
   // Meta lines with bullet styling
@@ -194,8 +226,9 @@ export function generatePdfReport(opts: PdfReportOptions) {
     setFill(BLUE_LIGHT);
     doc.circle(M + 3, y - 3, 1.5, 'F');
     setText(SLATE);
-    doc.text(line, M + 10, y);
-    y += 14;
+    const wrapped: string[] = doc.splitTextToSize(line, CONTENT_W - 10);
+    wrapped.forEach((part) => { doc.text(part, M + 10, y); y += 12; });
+    y += 2;
   });
   y += 12;
 
@@ -268,7 +301,7 @@ export function generatePdfReport(opts: PdfReportOptions) {
 
   const drawRow = (
     cols: PdfColumn[], widths: number[], row: Record<string, string | number>,
-    rowOpts: { bold?: boolean; fill?: [number, number, number]; height: number; wrap?: boolean },
+    rowOpts: { bold?: boolean; fill?: [number, number, number]; height: number; wrap?: boolean; from?: number; count?: number },
   ) => {
     if (rowOpts.fill) {
       setFill(rowOpts.fill);
@@ -281,16 +314,21 @@ export function generatePdfReport(opts: PdfReportOptions) {
       const text = String(row[c.key] ?? '');
 
       if (c.isStatus) {
-        drawStatusBadge(text, x + 4, y, rowOpts.height);
+        if (!rowOpts.from) drawStatusBadge(text, x + 4, y, Math.min(rowOpts.height, 20));
       } else {
         setText(rowOpts.bold ? NAVY : [51, 65, 85]);
         doc.setFont('helvetica', rowOpts.bold ? 'bold' : 'normal');
         doc.setFontSize(8.5);
-        const lines: string[] = doc.splitTextToSize(text, w - 10);
+        const all: string[] = doc.splitTextToSize(text, w - 10);
         const align = c.align ?? 'left';
         const tx = align === 'right' ? x + w - 5 : align === 'center' ? x + w / 2 : x + 5;
-        if (rowOpts.wrap) lines.forEach((line, n) => doc.text(line, tx, y + 14 + n * LINE_H, { align }));
-        else doc.text(lines[0] ?? '', tx, y + rowOpts.height - 6, { align });
+        if (rowOpts.wrap) {
+          const from = rowOpts.from ?? 0;
+          all.slice(from, from + (rowOpts.count ?? all.length)).forEach((line, n) => doc.text(line, tx, y + 14 + n * LINE_H, { align }));
+        } else {
+          // One line per row: show that text was cut rather than dropping it silently.
+          doc.text(all.length > 1 ? `${all[0].replace(/\s*\S{0,2}$/, '')}…` : (all[0] ?? ''), tx, y + rowOpts.height - 6, { align });
+        }
       }
       x += w;
     });
@@ -345,34 +383,45 @@ export function generatePdfReport(opts: PdfReportOptions) {
 
     drawTableHeader(table.columns, widths, rowH);
 
-    const heightOf = (row: Record<string, string | number>) => {
-      if (!table.wrap) return rowH;
+    const linesOf = (row: Record<string, string | number>) => {
+      if (!table.wrap) return 1;
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.5);
-      const most = Math.max(...table.columns.map((c, i) => doc.splitTextToSize(String(row[c.key] ?? ''), widths[i] - 10).length));
-      return Math.max(rowH, most * LINE_H + 9);
+      return Math.max(1, ...table.columns.map((c, i) => (c.isStatus ? 1 : doc.splitTextToSize(String(row[c.key] ?? ''), widths[i] - 10).length)));
+    };
+    const bottom = PAGE.h - 52;
+    const newPage = () => {
+      drawFooter();
+      doc.addPage();
+      drawHeader();
+      if (table.title) {
+        setText(NAVY);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text(`${table.title} (continued)`, M, y + 4);
+        y += 16;
+      }
+      drawTableHeader(table.columns, widths, rowH);
     };
 
     table.rows.forEach((row, idx) => {
-      const height = heightOf(row);
-      if (y + height > PAGE.h - 52) {
-        drawFooter();
-        doc.addPage();
-        drawHeader();
-        // Repeat table title on new page
-        if (table.title) {
-          setText(NAVY);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(10);
-          doc.text(`${table.title} (continued)`, M, y + 4);
-          y += 16;
-        }
-        drawTableHeader(table.columns, widths, rowH);
+      const total = linesOf(row);
+      const fill = idx % 2 === 1 ? ZEBRA : undefined;
+      if (!table.wrap) {
+        if (y + rowH > bottom) newPage();
+        drawRow(table.columns, widths, row, { height: rowH, fill });
+        return;
       }
-      drawRow(table.columns, widths, row, {
-        height, wrap: table.wrap,
-        fill: idx % 2 === 1 ? ZEBRA : undefined,
-      });
+      // A row taller than the space left continues on the next page instead of running off it.
+      let from = 0;
+      while (from < total) {
+        let fit = Math.floor((bottom - y - 9) / LINE_H);
+        const rest = total - from;
+        if (fit < Math.min(rest, 3)) { newPage(); fit = Math.floor((bottom - y - 9) / LINE_H); }
+        const count = Math.min(rest, fit);
+        drawRow(table.columns, widths, row, { height: Math.max(rowH, count * LINE_H + 9), wrap: true, from, count, fill });
+        from += count;
+      }
     });
 
     if (!table.rows.length) {

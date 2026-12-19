@@ -12,6 +12,7 @@ urlpatterns = [
 
     # Remote agent & installer API endpoints
     path('agent/script.py', views.download_script, name='monitoring_download_script'),
+    path('agent/package.zip', views.download_agent_package, name='monitoring_download_package'),
     path('agent/install/windows/', views.download_windows_installer, name='monitoring_download_windows'),
     path('agent/install/linux/', views.download_linux_installer, name='monitoring_download_linux'),
 ]

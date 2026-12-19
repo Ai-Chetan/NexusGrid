@@ -1,3 +1,5 @@
+import useSingleFlight from '@/hooks/useSingleFlight';
+import NumberInput from '@/components/common/NumberInput';
 /**
  * Forms for filing and handling work: report an issue (a fault or a need),
  * update a fault's status, decide a request. Used by Home, Issues, Requests
@@ -85,6 +87,7 @@ function FaultForm({ systemId, showRisk, onClose }: { systemId: number | ''; sho
   const [risk, setRisk] = useState(3);
   const [description, setDescription] = useState('');
   const length = description.trim().length;
+  const once = useSingleFlight();
   const mutation = useMutation({
     mutationFn: () => faultsApi.create({
       system_id: Number(systemId), fault_type: faultType, description: description.trim(),
@@ -94,7 +97,7 @@ function FaultForm({ systemId, showRisk, onClose }: { systemId: number | ''; sho
     onError: (e) => toast.error(apiError(e, 'Could not report the fault')),
   });
   return (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); once(() => mutation.mutateAsync()); }}>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label className="label" htmlFor="fault-type">Type</label>
@@ -133,13 +136,14 @@ function ResourceForm({ systemId, onClose }: { systemId: number | ''; onClose: (
   const [quantity, setQuantity] = useState(1);
   const [cost, setCost] = useState('');
   const [description, setDescription] = useState('');
+  const once = useSingleFlight();
   const mutation = useMutation({
     mutationFn: () => resourcesApi.create({ system_id: Number(systemId), resource_name: name.trim(), description: description.trim(), quantity, cost: Number(cost) }),
     onSuccess: () => { invalidateWork(qc); toast.success('Request raised'); onClose(); },
     onError: (e) => toast.error(apiError(e, 'Could not raise the request')),
   });
   return (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); once(() => mutation.mutateAsync()); }}>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="col-span-2">
           <label className="label" htmlFor="req-name">What is needed</label>
@@ -147,7 +151,7 @@ function ResourceForm({ systemId, onClose }: { systemId: number | ''; onClose: (
         </div>
         <div>
           <label className="label" htmlFor="req-qty">Quantity</label>
-          <input id="req-qty" type="number" min={1} className="input" value={quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} />
+          <NumberInput id="req-qty" min={1} max={100000} className="input" value={quantity} onChange={setQuantity} />
         </div>
         <div>
           <label className="label" htmlFor="req-cost">Approx. ₹ each</label>
@@ -235,7 +239,8 @@ export function FaultStatusModal({ fault, onClose }: { fault: FaultLike | null; 
   const [status, setStatus] = useState<FaultStatus | ''>('');
   const [risk, setRisk] = useState<number | null>(null);
   const [summary, setSummary] = useState('');
-  const next = fault ? FAULT_NEXT[fault.status] : [];
+  // The current status is offered last, so risk can be changed without moving the fault (not for resolved: that would re-record the fix).
+  const next = fault ? [...FAULT_NEXT[fault.status], ...(fault.status === 'resolved' ? [] : [fault.status])] : [];
   const chosen = status || next[0] || '';
   const mutation = useMutation({
     mutationFn: () => faultsApi.update(fault!.id, {
@@ -252,7 +257,7 @@ export function FaultStatusModal({ fault, onClose }: { fault: FaultLike | null; 
         <div>
           <label className="label" htmlFor="fs-status">Move to</label>
           <select id="fs-status" className="input" value={chosen} onChange={(e) => setStatus(e.target.value as FaultStatus)}>
-            {next.map((s) => <option key={s} value={s}>{FAULT_STATUSES.find((x) => x.value === s)?.label}</option>)}
+            {next.map((s) => <option key={s} value={s}>{FAULT_STATUSES.find((x) => x.value === s)?.label}{s === fault.status ? ' (no change)' : ''}</option>)}
           </select>
         </div>
         <div>
@@ -324,7 +329,7 @@ export function RequestStatusModal({ request, onClose }: { request: RequestLike 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="label" htmlFor="rs-qty">Quantity</label>
-                <input id="rs-qty" type="number" min={1} className="input" value={quantity ?? request.quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} />
+                <NumberInput id="rs-qty" min={1} max={100000} className="input" value={quantity ?? request.quantity} onChange={setQuantity} />
               </div>
               <div>
                 <label className="label" htmlFor="rs-cost">Final unit cost (₹)</label>

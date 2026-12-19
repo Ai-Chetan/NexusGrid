@@ -1,3 +1,4 @@
+import { apiError } from '@/lib/apiClient';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
@@ -17,7 +18,8 @@ import toast from 'react-hot-toast';
 // ─── Schemas ─────────────────────────────────────────────────────────────────
 
 const usernameSchema = z.object({
-  new_value: z.string().min(3, 'Username must be at least 3 characters'),
+  new_value: z.string().trim().min(3, 'Username must be at least 3 characters').max(150, 'At most 150 characters')
+    .regex(/^[\w.@+-]+$/, 'Use only letters, numbers and @ . + - _ (no spaces)'),
   current_password: z.string().min(1, 'Current password is required'),
 });
 const emailSchema = z.object({
@@ -59,17 +61,20 @@ function RoleBadge({ role }: { role: string }) {
 function ChangeUsernameSection({ currentUsername, onUpdated }: { currentUsername: string; onUpdated: (u: unknown) => void }) {
   const [editing, setEditing] = useState(false);
 
-  const { register, handleSubmit, formState: { errors } } = useForm<UsernameForm>({
+  const { register, handleSubmit, reset, formState: { errors } } = useForm<UsernameForm>({
     resolver: zodResolver(usernameSchema),
     defaultValues: { new_value: currentUsername, current_password: '' },
   });
+
+  // Never leave a typed password in the form (shared lab PCs).
+  const close = () => { reset({ new_value: currentUsername, current_password: '' }); setEditing(false); };
 
   const mutation = useMutation({
     mutationFn: (data: UsernameForm) =>
       profileApi.update({ action: 'change_username', new_value: data.new_value, current_password: data.current_password }),
     onSuccess: (res) => {
       onUpdated(res.data.user);
-      setEditing(false);
+      close();
       toast.success('Username updated!');
     },
     onError: (err: unknown) => {
@@ -95,6 +100,8 @@ function ChangeUsernameSection({ currentUsername, onUpdated }: { currentUsername
       <input
         {...register('new_value')}
         type="text"
+        maxLength={150}
+        autoComplete="username"
         placeholder="New username"
         className="w-full sm:w-64 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600
                    bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm
@@ -120,7 +127,7 @@ function ChangeUsernameSection({ currentUsername, onUpdated }: { currentUsername
           {mutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
           Save
         </button>
-        <button type="button" onClick={() => setEditing(false)}
+        <button type="button" onClick={close}
           className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-sm
                      text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
           Cancel
@@ -135,17 +142,19 @@ function ChangeUsernameSection({ currentUsername, onUpdated }: { currentUsername
 function ChangeEmailSection({ currentEmail, onUpdated }: { currentEmail: string; onUpdated: (u: unknown) => void }) {
   const [editing, setEditing] = useState(false);
 
-  const { register, handleSubmit, formState: { errors } } = useForm<EmailForm>({
+  const { register, handleSubmit, reset, formState: { errors } } = useForm<EmailForm>({
     resolver: zodResolver(emailSchema),
     defaultValues: { new_value: currentEmail, current_password: '' },
   });
+
+  const close = () => { reset({ new_value: currentEmail, current_password: '' }); setEditing(false); };
 
   const mutation = useMutation({
     mutationFn: (data: EmailForm) =>
       profileApi.update({ action: 'change_email', new_value: data.new_value, current_password: data.current_password }),
     onSuccess: (res) => {
       onUpdated(res.data.user);
-      setEditing(false);
+      close();
       toast.success('Email updated!');
     },
     onError: (err: unknown) => {
@@ -171,6 +180,7 @@ function ChangeEmailSection({ currentEmail, onUpdated }: { currentEmail: string;
       <input
         {...register('new_value')}
         type="email"
+        maxLength={254}
         placeholder="New email address"
         className="w-full sm:w-72 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600
                    bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm
@@ -196,7 +206,7 @@ function ChangeEmailSection({ currentEmail, onUpdated }: { currentEmail: string;
           {mutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
           Save
         </button>
-        <button type="button" onClick={() => setEditing(false)}
+        <button type="button" onClick={close}
           className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-sm
                      text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
           Cancel
@@ -211,16 +221,18 @@ function ChangeEmailSection({ currentEmail, onUpdated }: { currentEmail: string;
 function ChangePasswordSection({ onUpdated }: { onUpdated: (u: unknown) => void }) {
   const [editing, setEditing] = useState(false);
 
-  const { register, handleSubmit, formState: { errors } } = useForm<PasswordForm>({
+  const { register, handleSubmit, reset, formState: { errors } } = useForm<PasswordForm>({
     resolver: zodResolver(passwordSchema),
   });
+
+  const close = () => { reset({ new_value: '', confirm: '', current_password: '' }); setEditing(false); };
 
   const mutation = useMutation({
     mutationFn: (data: PasswordForm) =>
       profileApi.update({ action: 'change_password', new_value: data.new_value, current_password: data.current_password }),
     onSuccess: (res) => {
       onUpdated(res.data.user);
-      setEditing(false);
+      close();
       toast.success('Password updated!');
     },
     onError: (err: unknown) => {
@@ -286,7 +298,7 @@ function ChangePasswordSection({ onUpdated }: { onUpdated: (u: unknown) => void 
           {mutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
           Save
         </button>
-        <button type="button" onClick={() => setEditing(false)}
+        <button type="button" onClick={close}
           className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-sm
                      text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
           Cancel
@@ -308,11 +320,11 @@ function DeleteAccountSection() {
   const deleteMutation = useMutation({
     mutationFn: () => profileApi.deleteAccount(password),
     onSuccess: () => {
-      logout();
+      void logout();
       navigate('/login', { replace: true });
-      toast.success('Your account has been permanently deleted.');
+      toast.success('Your account has been deleted.');
     },
-    onError: () => toast.error('Failed to delete account. Check your password and try again.'),
+    onError: (e) => toast.error(apiError(e, 'Failed to delete account. Check your password and try again.')),
   });
 
   if (!confirming) {
@@ -331,8 +343,9 @@ function DeleteAccountSection() {
       <div className="flex items-start gap-2.5 px-3 py-2.5 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/40 rounded-lg">
         <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
         <p className="text-xs text-red-700 dark:text-red-400 leading-relaxed">
-          This action is <strong>permanent and irreversible</strong>. Your account, all lab assignments,
-          and all associated data will be deleted immediately.
+          This action is <strong>permanent and irreversible</strong>. You will not be able to sign in again, and
+          your e-mail address and lab assignments are removed. Faults, requests and checks you were part of stay in
+          the labs' history under your name.
         </p>
       </div>
       <label htmlFor="delete-password" className="text-xs text-slate-600 dark:text-slate-400">
@@ -372,7 +385,7 @@ function DeleteAccountSection() {
           Delete Permanently
         </button>
         <button
-          onClick={() => { setConfirming(false); setConfirmText(''); }}
+          onClick={() => { setConfirming(false); setConfirmText(''); setPassword(''); }}
           className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-sm
                      text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors"
         >
@@ -464,7 +477,7 @@ export default function ProfilePage() {
 
         {/* Username */}
         <div className="px-6 py-4">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
             <div className="flex items-center gap-3 min-w-0">
               <UserIcon className="w-4 h-4 text-slate-400 shrink-0" />
               <div>
@@ -472,7 +485,7 @@ export default function ProfilePage() {
                 <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mt-0.5">{user.username}</p>
               </div>
             </div>
-            <div className="shrink-0 mt-1">
+            <div className="mt-1 max-w-full">
               <ChangeUsernameSection currentUsername={user.username} onUpdated={handleUpdated} />
             </div>
           </div>
@@ -480,7 +493,7 @@ export default function ProfilePage() {
 
         {/* Email */}
         <div className="px-6 py-4">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
             <div className="flex items-center gap-3 min-w-0">
               <Mail className="w-4 h-4 text-slate-400 shrink-0" />
               <div>
@@ -488,7 +501,7 @@ export default function ProfilePage() {
                 <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mt-0.5 break-all">{user.email}</p>
               </div>
             </div>
-            <div className="shrink-0 mt-1">
+            <div className="mt-1 max-w-full">
               <ChangeEmailSection currentEmail={user.email} onUpdated={handleUpdated} />
             </div>
           </div>

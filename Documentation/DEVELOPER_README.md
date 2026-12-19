@@ -54,6 +54,7 @@ The backend reads configuration from `.env`.
 - `NEXUSGRID_AGENT_TOKEN` — enrolment token (`X-Agent-Token`). Installers use it once per computer to get that computer's own token; agent endpoints fail closed when unset
 - `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` — OTP/contact mail
 - `CONTACT_FORM_ENABLED` — set to `true` (with mail configured) to enable the landing contact form
+- `TIME_ZONE` — the labs' time zone, used to cut days for "on today", daily uptime and reports (default `Asia/Kolkata`)
 - `DJANGO_LOG_LEVEL` — logging verbosity
 
 See `NexusGrid/.env.example` for the full annotated list.
@@ -85,7 +86,7 @@ The main API prefix is `api/v1/`.
 - Auth: login, logout, forgot password, me (returns the user and their active labs). There is no signup: administrators create accounts with `users/create/`, optionally with lab assignments in the same request.
 - Contact: `POST contact/` (public, throttled; requires `CONTACT_FORM_ENABLED=true` and mail settings).
 - Home: `home/` returns one role-specific payload (admin attention view, assistant work queue, incharge lab health).
-- Layout: `layout/view/` (one call per level), items, `items/bulk/` (atomic quick build/paste and staged saves), breadcrumbs, systems (complete list, plus `systems/lookup/` for QR codes), labs.
+- Layout: `layout/view/` (one call per level), items, `items/bulk/` (atomic quick build/paste and staged saves), `items/impact/?ids=` (what a delete would remove, for the confirmation dialog), breadcrumbs, systems (complete list, plus `systems/lookup/` for QR codes), labs. Device names are host names and must be unique ignoring letter case (migration 0014 refuses to run while case-only duplicates exist; rename them first).
 - Faults: list and detail views.
 - Resources: list (`?queue=issues` or `?queue=admin`), detail, and `resources/:id/forward/`.
 - Equipment: list (with per-status counts), detail, and `equipment/status/` for one or many requests.
@@ -94,10 +95,10 @@ The main API prefix is `api/v1/`.
 - Monitoring: current monitoring view, history, uptime, analytics, config, sign-in/app activity, agent reset.
 - Remote actions: `remote-actions/` (log, and run one action on `system_ids` or a whole `lab_id`).
 - Users: user list, create, detail, privileges stats, privileges config and assignment changes are Administrator only; lab staff can read their own active assignments.
-- Profile: update (current-password verified) and delete account (current password required).
+- Profile: update (current-password verified; usernames, e-mails and passwords go through the same checks as account creation, including Django's password validators) and delete account (current password required). Closing an account ends the person's lab assignments; if they have any history (faults, ratings, requests, maintenance checks, remote actions) the account is deactivated and anonymised instead of deleted, so that history stays. The last active Administrator cannot be removed or demoted, and only a superuser can change a superuser.
 - Access rules live in `api_v1/access.py`: every view declares the roles it serves (undeclared = closed) and narrows querysets through `Scope` (assigned labs; out-of-scope ids return 404). The full role × endpoint table is in `ROLE_ACCESS.md`; `api_v1/tests/test_access.py` tests it.
 
-The monitoring ingest API lives under `api/` and serves the remote agent. Ingest, offline-signal and agent/installer downloads require the `X-Agent-Token` enrolment token (or an Administrator / Lab Assistant session for downloads). `api/system-status/` is Administrator only.
+The monitoring ingest API lives under `api/` and serves the remote agent. `api/agent/package.zip` returns the whole installer folder (Machines page and machine page: **Download agent**). Ingest, offline-signal and agent/installer downloads require the `X-Agent-Token` enrolment token (or an Administrator / Lab Assistant session for downloads). `api/system-status/` is Administrator only.
 
 ## Monitoring Agent
 

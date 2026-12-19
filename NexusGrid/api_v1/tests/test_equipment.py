@@ -177,7 +177,8 @@ class CostTests(ScopedFixture):
         self.assertEqual(home(), 1000)
         report = self.client_for(self.admin).get('/api/v1/reports/replacement-costs/').data
         self.assertEqual(report['grand_total'], 1000)
-        self.assertEqual([d['department'] for d in report['departments']], ['Equipment for staff'])
+        # Open lab requests are listed with their departments but add nothing to the totals.
+        self.assertEqual([d['department'] for d in report['departments'] if d['subtotal']], ['Equipment for staff'])
 
 
 class ForwardingTests(ScopedFixture):

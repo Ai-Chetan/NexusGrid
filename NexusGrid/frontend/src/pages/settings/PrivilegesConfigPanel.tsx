@@ -1,3 +1,4 @@
+import NumberInput from '@/components/common/NumberInput';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Save, Users, Building2, UserCheck, ShieldCheck } from 'lucide-react';
 import { privilegesApi } from '@/lib/api';
@@ -122,14 +123,7 @@ export default function PrivilegesConfigPanel() {
       >
         <label className="block">
           <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Max labs</span>
-          <input
-            type="number"
-            className="input mt-1 w-32"
-            min={1}
-            max={20}
-            value={maxLabsPerIncharge}
-            onChange={(e) => setMaxLabsPerIncharge(Math.max(1, Number(e.target.value)))}
-          />
+          <NumberInput className="input mt-1 w-32" min={1} max={20} value={maxLabsPerIncharge} onChange={setMaxLabsPerIncharge} />
         </label>
       </SettingCard>
 
@@ -140,14 +134,7 @@ export default function PrivilegesConfigPanel() {
       >
         <label className="block">
           <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Max labs</span>
-          <input
-            type="number"
-            className="input mt-1 w-32"
-            min={1}
-            max={20}
-            value={maxLabsPerAssistant}
-            onChange={(e) => setMaxLabsPerAssistant(Math.max(1, Number(e.target.value)))}
-          />
+          <NumberInput className="input mt-1 w-32" min={1} max={20} value={maxLabsPerAssistant} onChange={setMaxLabsPerAssistant} />
         </label>
       </SettingCard>
 
@@ -158,14 +145,7 @@ export default function PrivilegesConfigPanel() {
       >
         <label className="block">
           <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Max in-charges</span>
-          <input
-            type="number"
-            className="input mt-1 w-32"
-            min={1}
-            max={10}
-            value={maxInchargesPerLab}
-            onChange={(e) => setMaxInchargesPerLab(Math.max(1, Number(e.target.value)))}
-          />
+          <NumberInput className="input mt-1 w-32" min={1} max={10} value={maxInchargesPerLab} onChange={setMaxInchargesPerLab} />
         </label>
       </SettingCard>
 
@@ -176,14 +156,7 @@ export default function PrivilegesConfigPanel() {
       >
         <label className="block">
           <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Max assistants</span>
-          <input
-            type="number"
-            className="input mt-1 w-32"
-            min={1}
-            max={10}
-            value={maxAssistantsPerLab}
-            onChange={(e) => setMaxAssistantsPerLab(Math.max(1, Number(e.target.value)))}
-          />
+          <NumberInput className="input mt-1 w-32" min={1} max={10} value={maxAssistantsPerLab} onChange={setMaxAssistantsPerLab} />
         </label>
       </SettingCard>
 

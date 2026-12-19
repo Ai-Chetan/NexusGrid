@@ -226,6 +226,7 @@ class LabSerializer(serializers.ModelSerializer):
     systems_count = serializers.IntegerField(read_only=True)
     current_incharge = serializers.SerializerMethodField()
     current_assistant = serializers.SerializerMethodField()
+    staff = serializers.SerializerMethodField()
 
     class Meta:
         model = Lab
@@ -233,7 +234,7 @@ class LabSerializer(serializers.ModelSerializer):
             'id', 'lab_name', 'lab_code', 'location', 'capacity', 'dimension',
             'quick_info',
             'layout_item_id', 'layout_item_name', 'floor_id', 'parent_name', 'building_name', 'systems_count',
-            'current_incharge', 'current_assistant',
+            'current_incharge', 'current_assistant', 'staff',
         ]
 
     def get_floor_id(self, obj):
@@ -279,6 +280,28 @@ class LabSerializer(serializers.ModelSerializer):
             }
         return None
 
+    def get_staff(self, obj):
+        """Every current and upcoming holder per role, and how many more each role can take.
+
+        Upcoming assignments count toward the per-lab limit, so they are listed (they used to be hidden
+        and assigning then failed for no visible reason)."""
+        today = timezone.localdate()
+        config = self.context.get('_privileges_config')
+        if config is None:
+            config = self.context['_privileges_config'] = PrivilegesConfig.get_config()
+        out = {}
+        for role_type, limit in ((LabAssignment.ROLE_INCHARGE, config.max_incharges_per_lab),
+                                 (LabAssignment.ROLE_ASSISTANT, config.max_assistants_per_lab)):
+            holders = [
+                {'assignment_id': a.id, 'user_id': a.user_id, 'username': a.user.username,
+                 'start_date': a.start_date, 'end_date': a.end_date,
+                 'upcoming': bool(a.start_date and a.start_date > today)}
+                for a in sorted(obj.assignments.all(), key=lambda a: (a.start_date or today, a.id))
+                if a.role_type == role_type and not (a.end_date and a.end_date < today)
+            ]
+            out[role_type] = {'holders': holders, 'free': max(0, limit - len(holders))}
+        return out
+
     def get_current_incharge(self, obj):
         return self._assignment_data(obj, LabAssignment.ROLE_INCHARGE)
 
@@ -291,7 +314,7 @@ class LabSerializer(serializers.ModelSerializer):
         if scope is not None and not scope.is_admin:
             # Lab staff see their own lab, not the floor/building ids around it
             # or who else is assigned where.
-            for key in ('floor_id', 'parent_name', 'building_name', 'current_incharge', 'current_assistant'):
+            for key in ('floor_id', 'parent_name', 'building_name', 'current_incharge', 'current_assistant', 'staff'):
                 data.pop(key, None)
         return data
 
@@ -328,6 +351,7 @@ class PrivilegesConfigSerializer(serializers.ModelSerializer):
             'max_labs_per_incharge', 'max_labs_per_assistant',
             'max_incharges_per_lab', 'max_assistants_per_lab',
         ]
+        extra_kwargs = {f: {'min_value': 1, 'max_value': 50} for f in fields}
 
 
 class MonitoringConfigSerializer(serializers.ModelSerializer):
@@ -336,7 +360,13 @@ class MonitoringConfigSerializer(serializers.ModelSerializer):
         fields = ['heartbeat_interval_minutes', 'offline_detection_threshold_minutes', 'max_log_retention_days',
                   'track_activity', 'activity_retention_days', 'remote_actions_enabled', 'updated_at']
         read_only_fields = ['updated_at']
-        extra_kwargs = {'activity_retention_days': {'min_value': 1, 'max_value': 365}}
+        # Bounded so a typo cannot stop monitoring (a huge threshold overflowed date arithmetic).
+        extra_kwargs = {
+            'heartbeat_interval_minutes': {'min_value': 1, 'max_value': 60},
+            'offline_detection_threshold_minutes': {'min_value': 2, 'max_value': 1440},
+            'max_log_retention_days': {'min_value': 7, 'max_value': 3650},
+            'activity_retention_days': {'min_value': 1, 'max_value': 365},
+        }
 
 
 class LabUpdateSerializer(serializers.ModelSerializer):
@@ -410,7 +440,9 @@ class FaultReportSerializer(serializers.ModelSerializer):
 
     def get_feedback(self, obj):
         fb = getattr(obj, 'feedback', None)
-        if fb is None:
+        # A rating belongs to the fix it was given for: once the fault is reopened (or fixed again
+        # later) the old rating stays in the assistant's record but is not shown as this fix's.
+        if fb is None or obj.status != 'resolved' or (obj.resolved_at and fb.updated_at < obj.resolved_at):
             return None
         return {
             'rating': fb.rating,
@@ -518,7 +550,7 @@ class ResourceCreateSerializer(serializers.ModelSerializer):
     system_id = serializers.PrimaryKeyRelatedField(
         queryset=System.objects.all(), source='system_name', write_only=True,
     )
-    quantity = serializers.IntegerField(min_value=1, required=False, default=1)
+    quantity = serializers.IntegerField(min_value=1, max_value=100000, required=False, default=1)
 
     class Meta:
         model = ResourceRequest
@@ -536,7 +568,7 @@ class ResourceStatusUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=ResourceRequest.STATUS_CHOICES)
     provision_summary = serializers.CharField(required=False, allow_blank=True)
     cost = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True, min_value=0)
-    quantity = serializers.IntegerField(required=False, min_value=1)
+    quantity = serializers.IntegerField(required=False, min_value=1, max_value=100000)
 
 
 class ResourceForwardSerializer(serializers.Serializer):

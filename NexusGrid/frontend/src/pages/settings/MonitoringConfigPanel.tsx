@@ -1,3 +1,4 @@
+import NumberInput from '@/components/common/NumberInput';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Save, Clock, AlertTriangle, Archive, RefreshCw, Power, UserRoundSearch } from 'lucide-react';
 import { monitoringApi } from '@/lib/api';
@@ -51,7 +52,6 @@ export default function MonitoringConfigPanel() {
     queryFn: () => monitoringApi.getConfig().then((r) => r.data),
   });
 
-  const [heartbeatInterval, setHeartbeatInterval] = useState<number>(5);
   const [offlineThreshold, setOfflineThreshold] = useState<number>(15);
   const [maxLogRetentionDays, setMaxLogRetentionDays] = useState<number>(90);
   const [trackActivity, setTrackActivity] = useState(false);
@@ -60,7 +60,6 @@ export default function MonitoringConfigPanel() {
 
   useEffect(() => {
     if (config) {
-      setHeartbeatInterval(config.heartbeat_interval_minutes);
       setOfflineThreshold(config.offline_detection_threshold_minutes);
       setMaxLogRetentionDays(config.max_log_retention_days);
       setTrackActivity(config.track_activity);
@@ -81,7 +80,6 @@ export default function MonitoringConfigPanel() {
   });
 
   const hasChanges = config && (
-    heartbeatInterval !== config.heartbeat_interval_minutes ||
     offlineThreshold !== config.offline_detection_threshold_minutes ||
     maxLogRetentionDays !== config.max_log_retention_days ||
     trackActivity !== config.track_activity ||
@@ -91,7 +89,6 @@ export default function MonitoringConfigPanel() {
 
   const handleSave = () => {
     mutation.mutate({
-      heartbeat_interval_minutes: heartbeatInterval,
       offline_detection_threshold_minutes: offlineThreshold,
       max_log_retention_days: maxLogRetentionDays,
       track_activity: trackActivity,
@@ -125,37 +122,20 @@ export default function MonitoringConfigPanel() {
     <div className="space-y-4">
       <SettingCard
         icon={Clock}
-        label="Heartbeat Interval"
-        description="How often (in minutes) each system sends a heartbeat ping to report its status."
+        label="Reporting interval"
+        description="Each computer's agent reports once a minute. This is fixed in the agent; set the offline threshold below to decide when a silent computer counts as off."
       >
-        <label className="block">
-          <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Interval (minutes)</span>
-          <input
-            type="number"
-            className="input mt-1 w-32"
-            min={1}
-            max={60}
-            value={heartbeatInterval}
-            onChange={(e) => setHeartbeatInterval(Math.max(1, Number(e.target.value)))}
-          />
-        </label>
+        <p className="text-sm text-slate-600 dark:text-slate-400">Every 1 minute</p>
       </SettingCard>
 
       <SettingCard
         icon={AlertTriangle}
         label="Offline Detection Threshold"
-        description="Number of minutes without a heartbeat before a system is considered offline."
+        description="Minutes without a report before a computer is shown as not reporting."
       >
         <label className="block">
           <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Threshold (minutes)</span>
-          <input
-            type="number"
-            className="input mt-1 w-32"
-            min={2}
-            max={120}
-            value={offlineThreshold}
-            onChange={(e) => setOfflineThreshold(Math.max(2, Number(e.target.value)))}
-          />
+          <NumberInput className="input mt-1 w-32" min={2} max={1440} value={offlineThreshold} onChange={setOfflineThreshold} />
         </label>
       </SettingCard>
 
@@ -166,14 +146,7 @@ export default function MonitoringConfigPanel() {
       >
         <label className="block">
           <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Retention (days)</span>
-          <input
-            type="number"
-            className="input mt-1 w-32"
-            min={7}
-            max={365}
-            value={maxLogRetentionDays}
-            onChange={(e) => setMaxLogRetentionDays(Math.max(7, Number(e.target.value)))}
-          />
+          <NumberInput className="input mt-1 w-32" min={7} max={3650} value={maxLogRetentionDays} onChange={setMaxLogRetentionDays} />
         </label>
       </SettingCard>
 
@@ -191,8 +164,7 @@ export default function MonitoringConfigPanel() {
           )}
           <label className="block">
             <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Delete after (days)</span>
-            <input type="number" className="input mt-1 w-32" min={1} max={365} value={activityDays}
-              onChange={(e) => setActivityDays(Math.min(365, Math.max(1, Number(e.target.value))))} />
+            <NumberInput className="input mt-1 w-32" min={1} max={365} value={activityDays} onChange={setActivityDays} />
           </label>
         </div>
       </SettingCard>

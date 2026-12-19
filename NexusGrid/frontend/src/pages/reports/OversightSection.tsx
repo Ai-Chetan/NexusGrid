@@ -31,11 +31,11 @@ interface TaskSheet {
   end: string;
   faults: {
     fault_id: number; reported_at: string; system_name: string; lab_name: string;
-    fault_type: string; risk_factor: string; status: string; description: string;
+    fault_type: string; risk_factor: string; status: string; description: string; involvement?: string;
   }[];
   resources: {
     resource_id: number; requested_at: string; system_name: string; lab_name: string;
-    resource_name: string; quantity: number; cost: number | null; status: string; description: string;
+    resource_name: string; quantity: number; cost: number | null; status: string; description: string; involvement?: string;
   }[];
   totals: { faults: number; resources: number };
 }
@@ -118,9 +118,16 @@ export default function OversightSection() {
     toast.success('Budget summary CSV downloaded.');
   };
 
+  /** Local "YYYY-MM-DD HH:MM" instead of raw UTC ISO with microseconds. */
+  const csvDate = (iso: string) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
+  };
+
   const exportTaskSheet = async () => {
     const targetId = isAdmin ? taskUserId : user?.id;
     if (!targetId) return toast.error('Pick a staff member first.');
+    if (end < start) return toast.error('The "To" date is before the "From" date.');
     try {
       const { data } = await adminApi.taskSheet({ user_id: Number(targetId), start, end });
       const sheet = data as TaskSheet;
@@ -128,10 +135,10 @@ export default function OversightSection() {
         [
           `Task Sheet — ${sheet.user.username} (${sheet.user.role}) ${sheet.start} to ${sheet.end}`,
           '',
-          buildCsvSection('FAULTS', ['ID', 'Reported', 'System', 'Lab', 'Type', 'Risk', 'Status', 'Description'],
-            sheet.faults.map((f) => [f.fault_id, f.reported_at, f.system_name, f.lab_name, f.fault_type, f.risk_factor, f.status, f.description])),
-          buildCsvSection('RESOURCES', ['ID', 'Requested', 'System', 'Lab', 'Resource', 'Qty', 'Cost', 'Status', 'Description'],
-            sheet.resources.map((r) => [r.resource_id, r.requested_at, r.system_name, r.lab_name, r.resource_name, r.quantity, r.cost ?? '', r.status, r.description])),
+          buildCsvSection('FAULTS', ['ID', 'Reported', 'System', 'Lab', 'Type', 'Risk', 'Status', 'Their part', 'Description'],
+            sheet.faults.map((f) => [f.fault_id, csvDate(f.reported_at), f.system_name, f.lab_name, f.fault_type, f.risk_factor, f.status, f.involvement ?? '', f.description])),
+          buildCsvSection('RESOURCES', ['ID', 'Requested', 'System', 'Lab', 'Resource', 'Qty', 'Cost', 'Status', 'Their part', 'Description'],
+            sheet.resources.map((r) => [r.resource_id, csvDate(r.requested_at), r.system_name, r.lab_name, r.resource_name, r.quantity, r.cost ?? '', r.status, r.involvement ?? '', r.description])),
           `Totals,Faults ${sheet.totals.faults},Resources ${sheet.totals.resources}`,
         ],
         `nexusgrid_tasksheet_${sheet.user.username}_${start}_${end}.csv`,
@@ -159,6 +166,7 @@ export default function OversightSection() {
             <label className="label text-xs">To</label>
             <input type="date" className="input text-xs py-1.5" value={end} min={start} onChange={(e) => setEnd(e.target.value)} />
           </div>
+          {end < start && <p role="alert" className="text-xs text-red-600 pb-2">"To" is before "From": nothing can match this range.</p>}
         </div>
       </div>
 

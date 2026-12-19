@@ -19,18 +19,18 @@ return **403**.
 | Page (route) | Admin | Lab Assistant | Lab Incharge | No Roles |
 |---|---|---|---|---|
 | Home (`/app`) | **Attention**: labs needing attention, stale and unassigned work, accounts waiting for access, money pending and spent this month | **Work queue**: open faults by urgency, pending requests, offline machines, all in my labs | **My labs**: health of each lab, progress of what I reported | **Waiting for access** screen |
-| Layout (`/app/layout`, `/app/layout/:id`) | Whole estate. Create, move, rename, delete, copy/paste, undo/redo, quick build, network view, QR sheet, lab assignments | Lands in my labs. Create, move, rename, delete **devices** inside my labs (admins are notified); copy/paste, undo/redo, quick build of devices, network view, QR sheet | Lands in my labs. View only, network view, QR sheet | — |
+| Layout (`/app/layout`, `/app/layout/:id`) | Whole estate. Create, move, rename, delete, copy/paste, undo/redo, quick build, network view, QR sheet, lab assignments | Lands in my labs. Create, move, rename, delete **devices** inside my labs (admins are notified; devices with fault or request history can only be deleted by an Administrator); copy/paste, undo/redo, quick build of devices, network view, QR sheet | Lands in my labs. View only, network view, QR sheet | — |
 | Machine (`/app/system/:itemId`) | Any machine: live metrics, history, uptime, sign-in and app history, remote actions and their log, reset agent, faults, requests, status change, QR | Machines in my labs: same as Admin, except reset agent; actions need permission | Machines in my labs: status, current health summary, open faults, report an issue, QR | — |
-| Issues (`/app/issues`), Faults tab | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit/delete while unresolved; rate the fix (1–5) or file a complaint once resolved | — |
+| Issues (`/app/issues`), Faults tab | All. Delete | My labs + my own reports. Report, change status/risk, resolve | My own reports. Report (my labs), edit (description of at least 10 characters) / delete while unresolved; rate the fix (1–5) or file a complaint once resolved | — |
 | Issues, Resources needed tab (raised by incharges for lab machines) | All. Fulfil/deny with cost and quantity, delete | My labs. Fulfil/deny, or forward to the administrators | My own. Raise (my labs), edit/delete while pending | — |
 | Requests (`/app/requests`), Equipment for staff tab (laptop, desktop, component for official use) | All, with a count per status. Export one list (PDF/CSV), change status of one or many with a note, delete | My own. Raise, edit/withdraw while pending | My own. Raise, edit/withdraw while pending | — |
 | Requests, Lab resources tab (forwarded, or raised by assistants) | All. Fulfil/deny with cost and quantity, delete | My labs + my own. Raise; the decision is the administrators' | — | — |
 | Maintenance (`/app/maintenance`) | All scheduled checks. Schedule, edit, pause/resume, delete | Checks in my labs. Log the current period's check (today) | Checks in my labs, view only | — |
 | Machines list (`/app/machines`) | All monitored machines, offline first. Run remote actions, action log | Machines in my labs, offline first. Run remote actions if permitted, action log | — | — |
 | Reports (`/app/reports`) | Estate trends, PC status, replacement cost, budget, staff activity, task sheets, maintenance summary, Lab Assistant performance leaderboard, PDF/CSV | My task sheet, maintenance summary for my labs, my own performance score and rank | — | — |
-| People (`/app/people`) | Create account (role + optional lab assignments in one step), change role, allow an assistant to run remote actions, assign/revoke labs, delete account, lab coverage | — | — | — |
+| People (`/app/people`) | Create account (role + optional lab assignments in one step), change role, allow an assistant to run remote actions, assign/revoke labs, delete account (not the last Administrator; a superuser only by a superuser), lab coverage (current and upcoming holders) | — | — | — |
 | Settings (`/app/settings`) | Monitoring thresholds, sign-in/app history and its retention, remote actions switch, assignment limits | — | — | — |
-| Profile (`/app/profile`) | Own account | Own account | Own account | Own account |
+| Profile (`/app/profile`) | Own account (the last Administrator cannot delete it) | Own account | Own account | Own account |
 | Notifications (header) | Own. Broadcast to everyone | Own | Own | — |
 | Scan QR (nav) | Opens any machine | Opens machines in my labs | Opens machines in my labs | — |
 
@@ -55,7 +55,8 @@ means filtered to my labs (Admin: everything).
 | `layout/view/` (one-call layout page payload) | all | my rooms and their devices | my rooms and their devices | 403 |
 | `layout/items/` GET, `items/:id` GET, `breadcrumb/:id` | all | scoped; breadcrumb starts at my room | scoped; breadcrumb starts at my room | 403 |
 | `layout/items/` POST, `items/bulk/` POST | yes | devices inside my rooms | 403 | 403 |
-| `layout/items/:id` PATCH/DELETE | yes | devices inside my rooms | 403 | 403 |
+| `layout/items/:id` PATCH/DELETE | yes | devices inside my rooms (DELETE: 403 if they have fault/request history) | 403 | 403 |
+| `layout/items/impact/?ids=` | yes | devices inside my rooms | 403 | 403 |
 | `layout/systems/` | all (no 100-row cap) | scoped | scoped | 403 |
 | `layout/systems/lookup/?code=` (QR) | any | scoped (404 otherwise) | scoped | 403 |
 | `layout/systems/:id` GET | yes | scoped | scoped | 403 |
@@ -66,13 +67,13 @@ means filtered to my labs (Admin: everything).
 | `faults/` POST | 403 | scoped system | scoped system | 403 |
 | `faults/:id` GET | yes | my labs + own | own | 403 |
 | `faults/:id` PATCH | 403 | status/risk, scoped | own, description/type, unresolved | 403 |
-| `faults/:id` DELETE | yes | 403 | own | 403 |
+| `faults/:id` DELETE | yes | 403 | own, unresolved | 403 |
 | `faults/:id/feedback/` PUT (rate fix / complaint) | 403 | 403 | own, resolved, not own fix | 403 |
 | `resources/` GET | all | my labs + own | own | 403 |
 | `resources/` POST | 403 | scoped system | scoped system | 403 |
 | `resources/:id` GET | yes | my labs + own | own | 403 |
 | `resources/:id` PATCH | status/cost/qty | status/cost/qty, scoped, not forwarded | own, name/description/qty/cost, pending | 403 |
-| `resources/:id` DELETE | yes | 403 | own | 403 |
+| `resources/:id` DELETE | yes | 403 | own, pending | 403 |
 | `resources/:id/forward/` POST | 403 | pending, scoped | 403 | 403 |
 | `equipment/` GET | all | own | own | 403 |
 | `equipment/` POST | 403 | yes (no lab needed) | yes (no lab needed) | 403 |

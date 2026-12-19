@@ -21,8 +21,8 @@ def create_notifications(
     target_url: str = '',
     created_by_id: int | None = None,
 ) -> None:
-    """Create one notification row per recipient."""
-    ids = [rid for rid in set(recipient_ids) if rid]
+    """Create one notification row per recipient. Nobody is told about their own action."""
+    ids = [rid for rid in set(recipient_ids) if rid and rid != created_by_id]
     if not ids:
         return
 
@@ -43,7 +43,7 @@ def create_notifications(
 
 
 def admin_user_ids() -> list[int]:
-    return list(User.objects.filter(role='Administrator').values_list('id', flat=True))
+    return list(User.objects.filter(role='Administrator', is_active=True).values_list('id', flat=True))
 
 
 def lab_assistant_ids_for_lab(lab_id: int | None) -> list[int]:

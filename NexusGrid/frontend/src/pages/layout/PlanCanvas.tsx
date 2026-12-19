@@ -269,14 +269,15 @@ export default function PlanCanvas({ items, edit, selected, showNetwork, onSelec
             }}
             onPointerDown={(e) => { if (edit && e.target === e.currentTarget) onSelect(null, false); }}
           >
+            {isRoomLevel && <RoomShell w={bounds.w} h={bounds.h} />}
+            {/* After the room shell: drawn first, the shell's floor covered every line. */}
             {lines.length > 0 && (
-              <svg className="absolute inset-0 pointer-events-none" width={bounds.w} height={bounds.h} aria-hidden>
+              <svg className="absolute inset-0 pointer-events-none z-[1]" width={bounds.w} height={bounds.h} aria-hidden>
                 {lines.map((l) => (
-                  <line key={l.id} x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} className="stroke-slate-400/70 dark:stroke-slate-500/70" strokeWidth={1.5} strokeDasharray="4 4" />
+                  <line key={l.id} x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} className="stroke-cyan-500/80 dark:stroke-cyan-400/70" strokeWidth={1.75} strokeDasharray="4 4" />
                 ))}
               </svg>
             )}
-            {isRoomLevel && <RoomShell w={bounds.w} h={bounds.h} />}
             <div className="absolute" style={{ left: pad, top: pad }}>
               {items.map((it) => {
                 const dragging = drag?.ids.has(it.child.id);

@@ -144,12 +144,36 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
     retry: (count, err) => (err as { response?: { status?: number } })?.response?.status !== 404 && count < 1,
   });
 
+  const hasUnsaved = edit && isDirty(staged);
   useEffect(() => {
-    if (!edit || !isDirty(staged)) return;
+    if (!hasUnsaved) return;
+    const question = 'You have unsaved layout changes. Leave and lose them?';
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    // In-app links (sidebar, header, notifications) never fire beforeunload: ask before following them.
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!a || a.target === '_blank' || a.origin !== window.location.origin) return;
+      if (a.pathname === window.location.pathname && a.search === window.location.search) return;
+      if (!window.confirm(question)) { e.preventDefault(); e.stopPropagation(); }
+    };
+    // Back/Forward: a guard entry is pushed; leaving it asks first and restores it on "Cancel".
+    window.history.pushState({ ...window.history.state, layoutGuard: true }, '');
+    const onPop = () => {
+      if (window.confirm(question)) { window.removeEventListener('popstate', onPop); window.history.back(); }
+      else window.history.pushState({ ...window.history.state, layoutGuard: true }, '');
+    };
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [edit, staged]);
+    document.addEventListener('click', onClick, true);
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      document.removeEventListener('click', onClick, true);
+      window.removeEventListener('popstate', onPop);
+      // Drop our guard entry when the changes are saved or discarded (not when leaving via a link).
+      if (window.history.state?.layoutGuard) window.history.back();
+    };
+  }, [hasUnsaved]);
 
   const children = useMemo(() => data?.children ?? [], [data]);
   const placed = useMemo(() => autoPlace(children), [children]);
@@ -520,14 +544,17 @@ function LayoutLevel({ parentId }: { parentId: number | null }) {
           onBuild={(nodes) => createTree(nodes, items.length ? nextFreeSpot().x : 0)} />
       )}
       <PasteModal open={modal === 'paste'} clip={clip} onClose={() => setModal(null)} onPaste={(nodes) => createTree(nodes, nextFreeSpot().x)} />
-      <RenameModal
-        key={[...selected].join(',')}
-        current={modal === 'rename' && selected.size === 1 ? (() => { const it = items.find((i) => selected.has(i.child.id)); return it ? { id: it.child.id, name: it.name } : null; })() : null}
-        onClose={() => setModal(null)}
-        onRename={(itemId, name) => commit((s) => ({ ...s, names: { ...s.names, [itemId]: name } }))}
-      />
+      {/* Mounted only while open, so the field starts with the item's current name. */}
+      {modal === 'rename' && selected.size === 1 && (
+        <RenameModal
+          key={[...selected].join(',')}
+          current={(() => { const it = items.find((i) => selected.has(i.child.id)); return it ? { id: it.child.id, name: it.name } : null; })()}
+          onClose={() => setModal(null)}
+          onRename={(itemId, name) => commit((s) => ({ ...s, names: { ...s.names, [itemId]: name } }))}
+        />
+      )}
       {modal === 'delete' && (
-        <DeleteConfirm count={selected.size} names={items.filter((i) => selected.has(i.child.id)).map((i) => i.name)}
+        <DeleteConfirm ids={[...selected]} names={items.filter((i) => selected.has(i.child.id)).map((i) => i.name)}
           onClose={() => setModal(null)} onConfirm={stageDelete} />
       )}
     </div>

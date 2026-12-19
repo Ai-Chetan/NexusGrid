@@ -7,10 +7,27 @@ from collections import defaultdict
 from datetime import datetime
 
 
+# Boot times from one boot differ by fractions of a second between agent processes (psutil derives
+# them from the clock), so every agent restart looked like a new session and was counted again.
+SAME_BOOT_SECONDS = 30
+
+
+def _boot_keys(snapshots):
+    """Map each reported boot_time to one key per real boot (times within SAME_BOOT_SECONDS)."""
+    keys, current, last = {}, None, None
+    for bt in sorted({s['boot_time'] for s in snapshots if s['boot_time'] is not None}):
+        if last is None or bt - last > SAME_BOOT_SECONDS:
+            current = bt
+        keys[bt] = current
+        last = bt
+    return keys
+
+
 def calculate_daily_uptime(snapshots, day_start_ts=None):
     sessions = defaultdict(list)
+    keys = _boot_keys(snapshots)
     for s in snapshots:
-        sessions[s['boot_time']].append(s['timestamp'].timestamp())
+        sessions[keys.get(s['boot_time'])].append(s['timestamp'].timestamp())
     total_seconds = 0.0
     for boot_time, timestamps in sessions.items():
         if boot_time is None:
@@ -34,7 +51,8 @@ def calculate_daily_uptime(snapshots, day_start_ts=None):
             total_seconds += max(0, max_seen - boot_time)
         else:
             total_seconds += max(0, max_seen - min_seen)
-    return total_seconds
+    # Overlapping sessions can never add up to more than the day itself.
+    return min(total_seconds, 24 * 3600)
 
 
 def intraday_blocks(snapshots, gap=300):
@@ -47,12 +65,13 @@ def intraday_blocks(snapshots, gap=300):
     first = snapshots[0]['timestamp']
     day_start = first.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     blocks, sessions, loose = [], {}, []
+    keys = _boot_keys(snapshots)
     for s in snapshots:
         ts = s['timestamp'].timestamp()
         if s['boot_time'] is None:
             loose.append(ts)
         else:
-            sessions.setdefault(s['boot_time'], []).append(ts)
+            sessions.setdefault(keys[s['boot_time']], []).append(ts)
     for boot, stamps in sessions.items():
         start = boot if day_start <= boot <= stamps[0] else stamps[0]
         blocks.append({'start': start, 'end': stamps[-1], 'boot_time': boot})

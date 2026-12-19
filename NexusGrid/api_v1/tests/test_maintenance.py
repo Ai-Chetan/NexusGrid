@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from system_layout.models import MaintenancePlan, MaintenanceVisit
+from system_layout.models import LabAssignment, MaintenancePlan, MaintenanceVisit
 
 from ..services.maintenance import maintenance_record
 from .base import ScopedFixture
@@ -20,6 +20,9 @@ class MaintenanceTests(ScopedFixture):
 
     def setUp(self):
         self.today = timezone.localdate()
+        # The fixture's assignments are made today; date them back so the assistant held the lab all along
+        # (an assignment without a start date only counts from the day it was made).
+        LabAssignment.objects.filter(user=self.asst).update(start_date=self.today - timedelta(days=60))
         self.plan = MaintenancePlan.objects.create(lab=self.lab_a1, title='Weekly check', frequency_days=7,
                                                    start_date=self.today - timedelta(days=20), created_by=self.admin)
         MaintenancePlan.objects.filter(pk=self.plan.pk).update(created_at=timezone.now() - timedelta(days=20))
@@ -62,10 +65,28 @@ class MaintenanceTests(ScopedFixture):
                                                start_date=self.today + timedelta(days=3))
         self.assertEqual(self.client_for(self.asst).post(f'{PLANS}{later.id}/complete/').status_code, 400)
 
-    def test_paused_plan_does_not_count(self):
+    def test_paused_windows_are_not_missed(self):
+        # Paused since before the missed window: the done check still counts, the paused window is not missed.
+        self.plan.pauses = [[(self.today - timedelta(days=14)).isoformat(), None]]
         self.plan.is_active = False
         self.plan.save()
-        self.assertNotIn(self.asst.id, self.record())
+        self.assertEqual(self.record()[self.asst.id], {'done': 1, 'missed': 0})
+        row = self.client_for(self.asst).get(PLANS).data['plans'][0]
+        self.assertEqual([w['state'] for w in row['recent']], ['done', 'paused', 'paused'])
+
+    def test_pause_and_resume_record_the_period(self):
+        url = f'{PLANS}{self.plan.id}/'
+        c = self.client_for(self.admin)
+        self.assertEqual(c.patch(url, {'is_active': False}, format='json').status_code, 200)
+        self.plan.refresh_from_db()
+        self.assertEqual(self.plan.pauses, [[self.today.isoformat(), None]])
+        self.assertEqual(c.patch(url, {'is_active': True}, format='json').status_code, 200)
+        self.plan.refresh_from_db()
+        self.assertEqual(self.plan.pauses, [[self.today.isoformat(), self.today.isoformat()]])
+
+    def test_assignment_without_start_is_not_charged_for_earlier_windows(self):
+        LabAssignment.objects.filter(user=self.asst).update(start_date=None)
+        self.assertEqual(self.record()[self.asst.id], {'done': 1, 'missed': 0})
 
     def test_plan_admin_and_scope(self):
         body = {'lab': self.lab_b1.id, 'title': 'Monthly', 'frequency_days': 30, 'start_date': self.today.isoformat()}

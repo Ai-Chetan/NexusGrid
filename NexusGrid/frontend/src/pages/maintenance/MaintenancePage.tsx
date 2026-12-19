@@ -1,3 +1,4 @@
+import useSingleFlight from '@/hooks/useSingleFlight';
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarCheck, CheckCircle2, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
@@ -33,8 +34,11 @@ function CurrentState({ plan }: { plan: MaintenancePlan }) {
   if (!c) return <span className="text-xs text-slate-500">Starts {fmtDate(plan.start_date)}</span>;
   if (c.done && c.visit) {
     return (
-      <span className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400">
-        <CheckCircle2 className="w-3.5 h-3.5" /> Done {fmtDate(c.visit.performed_on)} by {c.visit.performed_by}
+      <span className="flex flex-col gap-0.5 min-w-0">
+        <span className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400">
+          <CheckCircle2 className="w-3.5 h-3.5" /> Done {fmtDate(c.visit.performed_on)} by {c.visit.performed_by}
+        </span>
+        {c.visit.notes && <span className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2" title={c.visit.notes}>“{c.visit.notes}”</span>}
       </span>
     );
   }
@@ -43,18 +47,20 @@ function CurrentState({ plan }: { plan: MaintenancePlan }) {
   return <span className={cn('text-xs', urgent ? 'text-amber-700 dark:text-amber-400 font-medium' : 'text-slate-600 dark:text-slate-400')}>{when}</span>;
 }
 
-/** The last few windows as dots: done, missed, open. */
+/** The last few windows as dots: done, missed, paused, open. */
 function History({ windows }: { windows: MaintenanceWindow[] }) {
   if (!windows.length) return null;
   return (
     <span className="inline-flex items-center gap-1" aria-label="Recent check periods">
       {windows.map((w) => {
         const title = `${fmtDate(w.start)} – ${fmtDate(w.end)}: ${w.state === 'done' && w.visit
-          ? `done ${fmtDate(w.visit.performed_on)} by ${w.visit.performed_by}` : w.state === 'missed' ? 'missed' : 'open'}`;
+          ? `done ${fmtDate(w.visit.performed_on)} by ${w.visit.performed_by}${w.visit.notes ? ` — ${w.visit.notes}` : ''}`
+          : w.state === 'missed' ? 'missed' : w.state === 'paused' ? 'paused' : 'open'}`;
         return (
-          <span key={w.start} title={title}
+          <span key={w.start} title={title} aria-label={title} role="img"
             className={cn('w-2.5 h-2.5 rounded-full',
-              w.state === 'done' ? 'bg-emerald-500' : w.state === 'missed' ? 'bg-red-500' : 'ring-1 ring-inset ring-slate-300 dark:ring-slate-600')} />
+              w.state === 'done' ? 'bg-emerald-500' : w.state === 'missed' ? 'bg-red-500'
+                : w.state === 'paused' ? 'bg-slate-300 dark:bg-slate-600' : 'ring-1 ring-inset ring-slate-300 dark:ring-slate-600')} />
         );
       })}
     </span>
@@ -108,6 +114,7 @@ function PlanForm({ plan, labs, onClose }: { plan: MaintenancePlan | null; labs:
   // Logged checks fix the schedule; the server refuses changes to it.
   const scheduleLocked = !!plan && plan.recent.some((w) => w.visit);
 
+  const once = useSingleFlight();
   const mutation = useMutation({
     mutationFn: () => {
       const body: MaintenancePlanInput = { lab: Number(lab), title, checklist, frequency_days: frequency, start_date: startDate };
@@ -172,7 +179,7 @@ function PlanForm({ plan, labs, onClose }: { plan: MaintenancePlan | null; labs:
         </p>
         <div className="flex gap-2">
           <button className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
-          <button className="btn-primary flex-1" disabled={!valid || mutation.isPending} onClick={() => mutation.mutate()}>
+          <button className="btn-primary flex-1" disabled={!valid || mutation.isPending} onClick={() => once(() => mutation.mutateAsync())}>
             {plan ? 'Save' : 'Schedule'}
           </button>
         </div>

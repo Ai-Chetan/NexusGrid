@@ -6,6 +6,8 @@
 
 - **[Developer Guide](Documentation/DEVELOPER_README.md)** – Get started with local development, understand the architecture, API surface, data models, and contribution workflow for the Django backend and React frontend.
 
+- **[NexusGrid Report (PDF)](Documentation/NEXUSGRID_REPORT.pdf)**: How lab staff handle repairs, how monitoring works, and what the proposed pilot and managed service would cost.
+
 ---
 
 ## 👥 Contributors

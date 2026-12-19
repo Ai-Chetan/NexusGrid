@@ -135,6 +135,9 @@ function CreateAccount({ labs, onClose }: { labs: Lab[]; onClose: () => void }) 
   );
 }
 
+/** Today as YYYY-MM-DD in local time. */
+const localToday = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+
 // ─── Change role ──────────────────────────────────────────────────────────────
 
 function ChangeRole({ user, onClose }: { user: User; onClose: () => void }) {
@@ -142,7 +145,8 @@ function ChangeRole({ user, onClose }: { user: User; onClose: () => void }) {
   const [role, setRole] = useState<Role>(user.role);
   const [canAct, setCanAct] = useState(user.can_run_actions);
   const changed = role !== user.role || (role === 'Lab Assistant' && canAct !== user.can_run_actions);
-  const losesLabs = role !== user.role && roleType(user.role) !== null && user.assigned_labs.length > 0;
+  // Upcoming assignments are not in assigned_labs, so warn whenever a lab role is left.
+  const losesLabs = role !== user.role && roleType(user.role) !== null;
   const mutation = useMutation({
     mutationFn: () => usersApi.update(user.id, role === 'Lab Assistant' ? { role, can_run_actions: canAct } : { role }),
     onSuccess: (res) => {
@@ -167,7 +171,7 @@ function ChangeRole({ user, onClose }: { user: User; onClose: () => void }) {
         )}
         {losesLabs && (
           <p className="flex gap-2 text-sm text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 rounded-lg p-3">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /> Their lab assignments ({user.assigned_labs.join(', ')}) will be removed and they lose access to those labs immediately.
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /> Their current{user.assigned_labs.length ? ` (${user.assigned_labs.join(', ')})` : ''} and upcoming lab assignments end today and they lose access to those labs immediately. Past assignments stay in the history.
           </p>
         )}
         <div className="flex gap-2">
@@ -185,19 +189,21 @@ function UserLabs({ user, labs, onClose }: { user: User; labs: Lab[]; onClose: (
   const qc = useQueryClient();
   const rt = roleType(user.role);
   const [lab, setLab] = useState<number | ''>('');
+  const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
+  const [removing, setRemoving] = useState<LabAssignment | null>(null);
   const { data: assignments = [], isLoading } = useQuery<LabAssignment[]>({
     queryKey: ['assignments', 'user', user.id],
     queryFn: () => privilegesApi.getAssignments({ user_id: user.id }),
   });
   const add = useMutation({
-    mutationFn: () => privilegesApi.createAssignment({ lab: Number(lab), user: user.id, role_type: rt!, end_date: end || null }),
-    onSuccess: () => { invalidate(qc); toast.success('Lab assigned'); setLab(''); setEnd(''); },
+    mutationFn: () => privilegesApi.createAssignment({ lab: Number(lab), user: user.id, role_type: rt!, start_date: start || null, end_date: end || null }),
+    onSuccess: () => { invalidate(qc); toast.success('Lab assigned'); setLab(''); setStart(''); setEnd(''); },
     onError: (e) => toast.error(apiError(e, 'Could not assign')),
   });
   const revoke = useMutation({
     mutationFn: (id: number) => privilegesApi.deleteAssignment(id),
-    onSuccess: () => { invalidate(qc); toast.success('Assignment removed'); },
+    onSuccess: () => { invalidate(qc); toast.success('Assignment removed'); setRemoving(null); },
     onError: (e) => toast.error(apiError(e, 'Could not remove')),
   });
   return (
@@ -208,7 +214,7 @@ function UserLabs({ user, labs, onClose }: { user: User; labs: Lab[]; onClose: (
             {assignments.map((a) => (
               <li key={a.id} className={cn('px-3 py-2 flex items-center gap-2 text-sm', !a.is_active && 'opacity-60')}>
                 <span className="flex-1">{a.lab_name} <span className="text-xs text-slate-500">· {a.role_type} · {a.start_date ?? 'from start'} → {a.end_date ?? 'no end'}{a.is_active ? '' : ' · not active'}</span></span>
-                <button className="btn-ghost !p-1.5 text-red-500" aria-label={`Remove ${a.lab_name}`} onClick={() => revoke.mutate(a.id)}><X className="w-4 h-4" /></button>
+                <button className="btn-ghost !p-1.5 text-red-500" aria-label={`Remove ${a.lab_name}`} onClick={() => setRemoving(a)}><X className="w-4 h-4" /></button>
               </li>
             ))}
           </ul>
@@ -222,10 +228,20 @@ function UserLabs({ user, labs, onClose }: { user: User; labs: Lab[]; onClose: (
                 {labs.map((l) => <option key={l.id} value={l.id}>{l.lab_name}</option>)}
               </select>
             </div>
-            <div><label className="label" htmlFor="ul-end">Until (optional)</label><input id="ul-end" type="date" className="input" value={end} onChange={(e) => setEnd(e.target.value)} /></div>
+            <div><label className="label" htmlFor="ul-start">From (optional)</label><input id="ul-start" type="date" className="input" value={start} min={localToday()} onChange={(e) => setStart(e.target.value)} /></div>
+            <div><label className="label" htmlFor="ul-end">Until (optional)</label><input id="ul-end" type="date" className="input" value={end} min={start || localToday()} onChange={(e) => setEnd(e.target.value)} /></div>
             <button className="btn-primary" disabled={!lab || add.isPending}><Plus className="w-4 h-4" /> Assign</button>
           </form>
         ) : <p className="text-xs text-slate-500">Only Lab Incharge and Lab Assistant accounts are assigned to labs. Change the role first.</p>}
+        {removing && (
+          <div role="alert" className="rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-3 text-sm space-y-2">
+            <p>Remove {user.username} from {removing.lab_name}? The assignment is deleted from the history too.</p>
+            <div className="flex gap-2 justify-end">
+              <button type="button" className="btn-secondary !py-1" onClick={() => setRemoving(null)}>Keep</button>
+              <button type="button" className="btn-danger !py-1" disabled={revoke.isPending} onClick={() => revoke.mutate(removing.id)}>Remove</button>
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -237,9 +253,10 @@ function LabCoverage({ labs, focusLab }: { labs: Lab[]; focusLab: number | null 
   const qc = useQueryClient();
   const [assign, setAssign] = useState<{ lab: Lab; role: 'incharge' | 'assistant' } | null>(null);
   const [historyLab, setHistoryLab] = useState<Lab | null>(null);
-  const [onlyGaps, setOnlyGaps] = useState(true);
+  // Opened for one lab (?lab=N): show every lab with that one first, and let the box work normally.
+  const [onlyGaps, setOnlyGaps] = useState(!focusLab);
   const sorted = [...labs].sort((a, b) => (a.id === focusLab ? -1 : b.id === focusLab ? 1 : a.lab_name.localeCompare(b.lab_name)));
-  const shown = onlyGaps && !focusLab ? sorted.filter((l) => !l.current_incharge || !l.current_assistant) : sorted;
+  const shown = onlyGaps ? sorted.filter((l) => l.id === focusLab || !l.current_incharge || !l.current_assistant) : sorted;
   return (
     <section className="card overflow-hidden">
       <header className="px-4 py-3 flex items-center justify-between border-b border-slate-100 dark:border-slate-700/60">
@@ -253,17 +270,24 @@ function LabCoverage({ labs, focusLab }: { labs: Lab[]; focusLab: number | null 
             <div key={l.id} className={cn('tbl-row md:grid-cols-[minmax(0,1fr)_220px_220px_90px] text-sm', l.id === focusLab && 'bg-amber-50 dark:bg-amber-900/20')}>
               <span className="font-semibold text-slate-800 dark:text-slate-100 truncate basis-full md:basis-auto">{l.lab_name}</span>
               {(['incharge', 'assistant'] as const).map((role) => {
-                const holder = role === 'incharge' ? l.current_incharge : l.current_assistant;
+                const current = role === 'incharge' ? l.current_incharge : l.current_assistant;
+                const slot = l.staff?.[role] ?? { holders: current ? [{ ...current, upcoming: false }] : [], free: current ? 0 : 1 };
                 const Icon = role === 'incharge' ? UserCog : Wrench;
-                return holder ? (
-                  <span key={role} className="flex items-center gap-2 min-w-0">
-                    <span className="w-7 h-7 rounded-full bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center shrink-0">{holder.username.charAt(0).toUpperCase()}</span>
-                    <span className="truncate">{holder.username}</span>
+                return (
+                  <span key={role} className="flex flex-col gap-1 min-w-0">
+                    {slot.holders.map((h) => (
+                      <span key={h.assignment_id} className="flex items-center gap-2 min-w-0">
+                        <span className="w-7 h-7 rounded-full bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center shrink-0">{h.username.charAt(0).toUpperCase()}</span>
+                        <span className="truncate">{h.username}</span>
+                        {h.upcoming && <span className="text-[11px] text-amber-600 shrink-0">from {h.start_date}</span>}
+                      </span>
+                    ))}
+                    {slot.free > 0 && (
+                      <button className="inline-flex items-center gap-1.5 self-start px-2.5 py-1 rounded-md border border-dashed border-slate-300 dark:border-slate-600 text-xs text-slate-600 dark:text-slate-300 hover:border-brand-400 hover:text-brand-600" onClick={() => setAssign({ lab: l, role })}>
+                        <Icon className="w-3.5 h-3.5" /> Assign {role}
+                      </button>
+                    )}
                   </span>
-                ) : (
-                  <button key={role} className="inline-flex items-center gap-1.5 justify-self-start px-2.5 py-1 rounded-md border border-dashed border-slate-300 dark:border-slate-600 text-xs text-slate-600 dark:text-slate-300 hover:border-brand-400 hover:text-brand-600" onClick={() => setAssign({ lab: l, role })}>
-                    <Icon className="w-3.5 h-3.5" /> Assign {role}
-                  </button>
                 );
               })}
               <button className="text-xs font-medium text-brand-600 md:justify-self-end" onClick={() => setHistoryLab(l)}>History</button>

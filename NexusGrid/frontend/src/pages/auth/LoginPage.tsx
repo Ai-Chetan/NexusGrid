@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -43,6 +43,8 @@ function ForgotPasswordModal({ onClose }: { onClose: () => void }) {
       const data = err?.response?.data;
       const msg = data?.email ?? data?.detail ?? 'Failed to send OTP. Please try again.';
       setEmailError(msg);
+      // On the code step the e-mail field is hidden, so a failed resend has to be shown here.
+      if (step === 'reset') setFieldErrors({ detail: msg });
     },
   });
 
@@ -66,8 +68,14 @@ function ForgotPasswordModal({ onClose }: { onClose: () => void }) {
     },
   });
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Reset password">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
 
@@ -75,6 +83,7 @@ function ForgotPasswordModal({ onClose }: { onClose: () => void }) {
       <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md p-8 z-10">
         <button
           onClick={onClose}
+          aria-label="Close"
           className="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-lg
                      text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
         >
@@ -174,7 +183,7 @@ function ForgotPasswordModal({ onClose }: { onClose: () => void }) {
                              focus:ring-brand-500 focus:border-transparent transition-all
                              ${fieldErrors.new_password ? 'border-red-400' : 'border-slate-300 hover:border-slate-400'}`}
                 />
-                <button type="button" onClick={() => setShowNew(v => !v)}
+                <button type="button" onClick={() => setShowNew(v => !v)} aria-label={showNew ? 'Hide password' : 'Show password'}
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 transition-colors">
                   {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -199,7 +208,7 @@ function ForgotPasswordModal({ onClose }: { onClose: () => void }) {
                              focus:ring-brand-500 focus:border-transparent transition-all
                              ${fieldErrors.confirm_password ? 'border-red-400' : 'border-slate-300 hover:border-slate-400'}`}
                 />
-                <button type="button" onClick={() => setShowConfirm(v => !v)}
+                <button type="button" onClick={() => setShowConfirm(v => !v)} aria-label={showConfirm ? 'Hide password' : 'Show password'}
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 transition-colors">
                   {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -251,7 +260,7 @@ const HIGHLIGHTS = [
   { icon: Package,       label: 'Resource request & approval workflow' },
   { icon: Map,           label: 'Interactive drag-and-drop lab floor plans' },
   { icon: BarChart3,     label: 'Analytics, reports & PDF export' },
-  { icon: Users,         label: 'Role-based access for 5 user types' },
+  { icon: Users,         label: 'Role-based access for 3 roles' },
 ];
 
 // ─── Left Panel ───────────────────────────────────────────────────────────────
@@ -374,10 +383,11 @@ export default function LoginPage() {
             <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
               {/* Username / Email */}
               <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-widest mb-2">
+                <label htmlFor="login-username" className="block text-xs font-semibold text-slate-500 uppercase tracking-widest mb-2">
                   Username or Email
                 </label>
                 <input
+                  id="login-username"
                   {...register('username')}
                   type="text"
                   autoComplete="username"
@@ -395,7 +405,7 @@ export default function LoginPage() {
               {/* Password */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="block text-xs font-semibold text-slate-500 uppercase tracking-widest">
+                  <label htmlFor="login-password" className="block text-xs font-semibold text-slate-500 uppercase tracking-widest">
                     Password
                   </label>
                   <button
@@ -408,6 +418,7 @@ export default function LoginPage() {
                 </div>
                 <div className="relative">
                   <input
+                    id="login-password"
                     {...register('password')}
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
@@ -420,6 +431,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400
                                hover:text-slate-700 transition-colors"
                   >

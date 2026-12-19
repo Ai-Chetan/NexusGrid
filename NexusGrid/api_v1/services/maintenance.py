@@ -13,6 +13,7 @@ back-dated), so a logged check is on time by definition.
   missed   the window ended with no visit; charged to the lab's assistant on
            the window's last day (no one, if the lab had no assistant then)
   open     the current window, not done yet
+  paused   the plan was paused at some point in the window: nobody is charged
 
 Windows that ended before the plan was created are not tracked: a start date
 in the past aligns the schedule but never charges anyone for checks that did
@@ -49,15 +50,45 @@ def first_tracked_window(plan) -> int:
     return window_index(plan, timezone.localtime(plan.created_at).date()) or 0
 
 
+def _pause_ranges(plan, today):
+    out = []
+    for item in plan.pauses or []:
+        try:
+            s = date.fromisoformat(item[0])
+            e = date.fromisoformat(item[1]) if item[1] else today
+        except (TypeError, ValueError, IndexError):
+            continue
+        out.append((s, e))
+    return out
+
+
+def window_paused(plan, ws: date, we: date, today: date) -> bool:
+    """True if the plan was paused on any day of the window ws..we."""
+    return any(s <= we and e >= ws for s, e in _pause_ranges(plan, today))
+
+
+def record_pause(plan, active: bool, today: date | None = None):
+    """Keep plan.pauses in step with a change of is_active (call before saving)."""
+    today = today or timezone.localdate()
+    pauses = [list(p) for p in (plan.pauses or [])]
+    if not active and plan.is_active:
+        pauses.append([today.isoformat(), None])
+    elif active and not plan.is_active:
+        if pauses and pauses[-1][1] is None:
+            pauses[-1][1] = today.isoformat()
+    plan.pauses = pauses
+
+
 class _Assignees:
     """Who was the assistant of a lab on a given day."""
 
     def __init__(self, lab_ids):
         self.rows = defaultdict(list)
-        for lab_id, user_id, s, e in (LabAssignment.objects
-                                      .filter(lab_id__in=lab_ids, role_type=LabAssignment.ROLE_ASSISTANT)
-                                      .values_list('lab_id', 'user_id', 'start_date', 'end_date')):
-            self.rows[lab_id].append((user_id, s, e))
+        for lab_id, user_id, s, e, made in (LabAssignment.objects
+                                            .filter(lab_id__in=lab_ids, role_type=LabAssignment.ROLE_ASSISTANT)
+                                            .values_list('lab_id', 'user_id', 'start_date', 'end_date', 'assigned_at')):
+            # No start date: responsible from the day it was made, not for checks missed before it existed.
+            self.rows[lab_id].append((user_id, s or timezone.localtime(made).date(), e))
 
     def on(self, lab_id, day):
         for user_id, s, e in self.rows.get(lab_id, ()):
@@ -101,7 +132,8 @@ def plan_rows(plans, today: date | None = None) -> list[dict]:
             for k in range(max(first_tracked_window(p), k_now - RECENT_WINDOWS + 1), k_now + 1):
                 ws, we = window_bounds(p, k)
                 v = visits[p.id].get(ws)
-                state = 'done' if v else ('open' if k == k_now else 'missed')
+                state = 'done' if v else ('paused' if window_paused(p, ws, we, today)
+                                          else 'open' if k == k_now else 'missed')
                 recent.append({'start': ws.isoformat(), 'end': we.isoformat(), 'state': state, 'visit': _visit_dict(v)})
         assistant_id = assignees.on(p.lab_id, today)
         rows.append({
@@ -127,7 +159,8 @@ def maintenance_record(start: date, end: date, today: date | None = None) -> dic
     early work shows up straight away.
     """
     today = today or timezone.localdate()
-    plans = list(MaintenancePlan.objects.filter(is_active=True, start_date__lte=end))
+    # Paused plans too: checks done before the pause still count, paused windows are skipped below.
+    plans = list(MaintenancePlan.objects.filter(start_date__lte=end))
     visits = _visits_by_plan(plans)
     assignees = _Assignees({p.lab_id for p in plans})
     record = defaultdict(lambda: {'done': 0, 'missed': 0})
@@ -140,7 +173,7 @@ def maintenance_record(start: date, end: date, today: date | None = None) -> dic
             if v is not None:
                 if we >= start:
                     record[v.performed_by_id]['done'] += 1
-            elif we < today and start <= we <= end:
+            elif we < today and start <= we <= end and not window_paused(p, ws, we, today):
                 uid = assignees.on(p.lab_id, we)
                 if uid:
                     record[uid]['missed'] += 1

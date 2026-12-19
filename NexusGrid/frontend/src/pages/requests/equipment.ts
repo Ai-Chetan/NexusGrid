@@ -42,9 +42,10 @@ export async function fetchAllEquipment(filters: Record<string, unknown>): Promi
 }
 
 const stamp = () => new Date().toISOString().slice(0, 10);
-/** The PDF font has no rupee sign. */
 const rs = (n: number) => `Rs. ${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
-const totalCost = (rows: EquipmentRequest[]) => rows.reduce((n, r) => n + r.line_total, 0);
+// Rejected requests cost nothing (same rule as the budget report).
+const counted = (rows: EquipmentRequest[]) => rows.filter((r) => r.status !== 'Rejected');
+const totalCost = (rows: EquipmentRequest[]) => counted(rows).reduce((n, r) => n + r.line_total, 0);
 const lines = (...parts: string[]) => parts.filter(Boolean).join('\n');
 
 export async function exportEquipmentPdf(rows: EquipmentRequest[]) {
@@ -53,7 +54,10 @@ export async function exportEquipmentPdf(rows: EquipmentRequest[]) {
     orientation: 'landscape',
     title: 'Equipment requests',
     subtitle: 'Consolidated list for management approval',
-    meta: [`${rows.length} request${rows.length === 1 ? '' : 's'}, ${rows.reduce((n, r) => n + r.quantity, 0)} items, ${rs(totalCost(rows))} in total (approximate until issued)`],
+    meta: [
+      `${rows.length} request${rows.length === 1 ? '' : 's'}, ${counted(rows).reduce((n, r) => n + r.quantity, 0)} items, ${rs(totalCost(rows))} in total (approximate until issued)`,
+      ...(rows.length > counted(rows).length ? [`${rows.length - counted(rows).length} rejected request(s) are listed but not counted in the total.`] : []),
+    ],
     tables: [{
       wrap: true,
       columns: [
@@ -78,7 +82,7 @@ export async function exportEquipmentPdf(rows: EquipmentRequest[]) {
         reason: r.reason,
         status: lines(statusLabel(r.status), `Asked ${formatDate(r.requested_at)}`),
       })),
-      footer: { item: 'Total', qty: rows.reduce((n, r) => n + r.quantity, 0), cost: rs(totalCost(rows)) },
+      footer: { item: 'Total (excl. rejected)', qty: counted(rows).reduce((n, r) => n + r.quantity, 0), cost: rs(totalCost(rows)) },
     }],
     fileName: `equipment-requests-${stamp()}.pdf`,
   });

@@ -1,3 +1,5 @@
+import useSingleFlight from '@/hooks/useSingleFlight';
+import NumberInput from '@/components/common/NumberInput';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
@@ -31,6 +33,7 @@ export function EquipmentFormModal({ request, onClose }: { request?: EquipmentRe
   });
   const set = (patch: Partial<EquipmentInput>) => setForm((f) => ({ ...f, ...patch }));
   const itemRequired = form.category === 'Component' || form.category === 'Other';
+  const once = useSingleFlight();
   const mutation = useMutation({
     mutationFn: () => {
       const url = form.reference_url.trim();
@@ -44,7 +47,7 @@ export function EquipmentFormModal({ request, onClose }: { request?: EquipmentRe
   const invalid = !form.reason.trim() || !form.job_domain.trim() || (itemRequired && !form.item_name.trim());
   return (
     <Modal open onClose={onClose} title={request ? 'Change your request' : 'Request equipment for official use'} size="xl">
-      <form onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+      <form onSubmit={(e) => { e.preventDefault(); once(() => mutation.mutateAsync()); }}>
         <div className="space-y-4 max-h-[65vh] overflow-y-auto px-1 -mx-1 pb-1">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
@@ -60,8 +63,7 @@ export function EquipmentFormModal({ request, onClose }: { request?: EquipmentRe
             </div>
             <div>
               <label className="label" htmlFor="eq-qty">Quantity</label>
-              <input id="eq-qty" type="number" min={1} max={1000} className="input" value={form.quantity}
-                onChange={(e) => set({ quantity: Math.min(1000, Math.max(1, Math.floor(Number(e.target.value)) || 1)) })} />
+              <NumberInput id="eq-qty" min={1} max={1000} className="input" value={form.quantity} onChange={(quantity) => set({ quantity })} />
             </div>
           </div>
           <div>

@@ -1,3 +1,4 @@
+import AgentDownloadButton from '@/components/work/AgentDownloadButton';
 /**
  * One machine. Everyone with access to its lab sees its status, open work and
  * QR code, and lab staff can report against it (this is where a scanned QR
@@ -77,6 +78,10 @@ function QrDialog({ code, title, location, onClose }: { code: string; title: str
   );
 }
 
+function reportedToday(timestamp: string) {
+  return new Date(timestamp).toDateString() === new Date().toDateString();
+}
+
 export default function SystemDetailPage() {
   const { itemId } = useParams<{ itemId: string }>();
   const id = Number(itemId);
@@ -98,7 +103,7 @@ export default function SystemDetailPage() {
     queryFn: () => layoutApi.getBreadcrumb(id).then((r) => r.data),
     enabled: !!item,
   });
-  const { data: latest, isFetching: latestFetching } = useQuery<SystemInfo | null>({
+  const { data: latest, isFetching: latestFetching, isLoading: latestLoading, isError: latestError, refetch: refetchLatest } = useQuery<SystemInfo | null>({
     queryKey: ['item-monitoring', id],
     queryFn: () => layoutApi.getItemMonitoring(id).then((r) => r.data).catch((e) => {
       if (e?.response?.status === 404) return null;   // no agent on this machine yet
@@ -164,7 +169,7 @@ export default function SystemDetailPage() {
           <p className="text-sm text-slate-500 flex flex-wrap items-center gap-2 mt-1">
             <span className={cn('inline-flex items-center gap-1', online ? 'text-emerald-600' : 'text-slate-500')}>
               <span className={cn('w-2 h-2 rounded-full', online ? 'bg-emerald-500' : latest ? 'bg-red-500' : 'bg-slate-400')} />
-              {latest ? (online ? 'Online' : `Not reporting · last seen ${timeAgo(latest.timestamp)}`) : 'No monitoring agent'}
+              {latestLoading ? 'Checking…' : latestError ? 'Monitoring unavailable' : latest ? (online ? 'Online' : `Not reporting · last seen ${timeAgo(latest.timestamp)}`) : 'No monitoring agent'}
             </span>
             <span>· {location}</span>
             {item.status && <StatusBadge status={item.status} />}
@@ -203,11 +208,22 @@ export default function SystemDetailPage() {
           <Metric icon={MemoryStick} label="Memory" value={pct(latest.memory_usage_percent)} meter={latest.memory_usage_percent} sub={`${gb(latest.memory_used)} of ${gb(latest.memory_total)}`} warn={(latest.memory_usage_percent ?? 0) > 85} />
           <Metric icon={HardDrive} label="Disk" value={pct(latest.disk_usage_percent)} meter={latest.disk_usage_percent} sub={`${gb(latest.disk_free)} free`} warn={(latest.disk_usage_percent ?? 0) > 85} />
           {gpu ? <Metric icon={Zap} label="GPU" value={pct(gpu.gpu_load_percent)} meter={gpu.gpu_load_percent} sub={gpu.gpu_name} /> : <Metric icon={Network} label="IP address" value={latest.ip_address ?? '—'} />}
-          <Metric icon={Timer} label="On today" value={duration(latest.today_uptime_seconds)} />
-          <Metric icon={Clock} label="Last report" value={new Date(latest.timestamp).toLocaleTimeString()} sub={latestFetching ? 'refreshing…' : 'refreshes every 30s'} />
+          {/* The stored figure is for the day of the last report; a silent machine has not been on today. */}
+          <Metric icon={Timer} label="On today" value={reportedToday(latest.timestamp) ? duration(latest.today_uptime_seconds) : duration(0)} />
+          <Metric icon={Clock} label="Last report"
+            value={reportedToday(latest.timestamp) ? new Date(latest.timestamp).toLocaleTimeString()
+              : new Date(latest.timestamp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+            sub={latestFetching ? 'refreshing…' : 'refreshes every 30s'} />
         </div>
+      ) : latestLoading ? (
+        <div className="card h-24 animate-pulse" />
+      ) : latestError ? (
+        <ErrorState message="Could not load this machine's monitoring data." onRetry={refetchLatest} />
       ) : (
-        <div className="card p-4 text-sm text-slate-500">No telemetry yet. Install the monitoring agent on this machine to see its health here.</div>
+        <div className="card p-4 text-sm text-slate-500 flex flex-wrap items-center justify-between gap-3">
+          <span>No telemetry yet. Install the monitoring agent on this machine to see its health here.</span>
+          {(isAdmin || isAssistant) && item.item_type === 'computer' && <AgentDownloadButton className="!py-1.5" />}
+        </div>
       )}
 
       {/* Open work on this machine */}

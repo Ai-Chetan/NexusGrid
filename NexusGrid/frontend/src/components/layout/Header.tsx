@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, Megaphone, Menu, Moon, Sun } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useTheme } from '@/hooks/useTheme';
 import { useAbilities } from '@/lib/access';
 import { useAuthStore } from '@/store/authStore';
-import { notificationsApi } from '@/lib/api';
+import { apiError, notificationsApi } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 import ScanButton from '@/components/common/ScanButton';
 import type { NotificationItem, PaginatedResponse } from '@/types';
@@ -77,33 +77,47 @@ function Notifications({ isAdmin }: { isAdmin: boolean }) {
     queryFn: () => notificationsApi.list({ unread: true, page: 1, page_size: 1 }).then((r) => r.data),
     refetchInterval: 60_000,
   });
-  const { data: page } = useQuery<PaginatedResponse<NotificationItem>>({
+  // Pages of 20, with "Show older" (only the newest 20 could be seen before).
+  const list = useInfiniteQuery<PaginatedResponse<NotificationItem>>({
     queryKey: ['notifications', 'list'],
-    queryFn: () => notificationsApi.list({ page: 1, page_size: 20 }).then((r) => r.data),
+    queryFn: ({ pageParam }) => notificationsApi.list({ page: pageParam as number, page_size: 20 }).then((r) => r.data),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last.page < last.total_pages ? last.page + 1 : undefined),
     enabled: open,
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ['notifications'] });
   const markRead = useMutation({ mutationFn: (id: number) => notificationsApi.update(id, { is_read: true }), onSuccess: refresh });
   const clearRead = useMutation({ mutationFn: () => notificationsApi.clear('read'), onSuccess: refresh });
   const markAll = useMutation({ mutationFn: () => notificationsApi.markAllRead(), onSuccess: refresh });
+  const sendingRef = useRef(false);
   const broadcast = useMutation({
     mutationFn: () => notificationsApi.broadcast(message.trim()),
     onSuccess: () => { setMessage(''); setBroadcastOpen(false); toast.success('Sent to everyone with access'); refresh(); },
-    onError: () => toast.error('Could not send the message'),
+    onError: (e) => toast.error(apiError(e, 'Could not send the message')),
+    onSettled: () => { sendingRef.current = false; },
   });
+  // A double click used to send the broadcast twice (isPending only updates after a render).
+  const sendBroadcast = () => {
+    if (sendingRef.current || !message.trim()) return;
+    sendingRef.current = true;
+    broadcast.mutate();
+  };
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
   }, [open]);
 
   const unreadCount = unread?.count ?? 0;
   useChime(unreadCount);
-  const items = page?.results ?? [];
+  const items = list.data?.pages.flatMap((pg) => pg.results) ?? [];
+  const total = list.data?.pages[0]?.count ?? 0;
 
   const openItem = async (n: NotificationItem) => {
     if (!n.is_read) await markRead.mutateAsync(n.id);
@@ -117,6 +131,7 @@ function Notifications({ isAdmin }: { isAdmin: boolean }) {
       <button
         onClick={() => setOpen((v) => !v)}
         aria-label={`Notifications${unreadCount ? ` (${unreadCount} unread)` : ''}`}
+        aria-expanded={open}
         className="relative w-9 h-9 flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
       >
         <Bell className="w-4 h-4" />
@@ -127,7 +142,9 @@ function Notifications({ isAdmin }: { isAdmin: boolean }) {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 mt-2 w-[24rem] max-w-[92vw] card p-3 z-50 bg-white dark:bg-slate-900">
+        // Phones: pinned to the screen edges (anchored to the bell it ran off the left side).
+        <div className="fixed left-2 right-2 top-14 sm:absolute sm:left-auto sm:right-0 sm:top-auto mt-2 sm:w-[24rem] card p-3 z-50 bg-white dark:bg-slate-900"
+          role="dialog" aria-label="Notifications">
           <div className="flex items-center justify-between mb-2 gap-2">
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Notifications</p>
             <div className="flex items-center gap-3 text-xs">
@@ -142,18 +159,24 @@ function Notifications({ isAdmin }: { isAdmin: boolean }) {
           </div>
           {isAdmin && broadcastOpen && (
             <div className="mb-2 p-2 rounded-lg border border-brand-200 bg-brand-50 dark:bg-slate-800 dark:border-slate-700">
-              <textarea className="input text-sm" rows={2} placeholder="Message to everyone with access…" value={message} onChange={(e) => setMessage(e.target.value)} />
-              <div className="mt-1.5 flex justify-end">
-                <button type="button" disabled={broadcast.isPending || !message.trim()} onClick={() => broadcast.mutate()} className="btn-primary !px-3 !py-1.5 text-xs">
+              <textarea className="input text-sm" rows={2} placeholder="Message to everyone with access…" value={message} maxLength={1000}
+                onChange={(e) => setMessage(e.target.value)} aria-label="Broadcast message" />
+              <div className="mt-1.5 flex items-center justify-between">
+                <span className="text-[11px] text-slate-500">{message.length}/1000</span>
+                <button type="button" disabled={broadcast.isPending || !message.trim()} onClick={sendBroadcast} className="btn-primary !px-3 !py-1.5 text-xs">
                   {broadcast.isPending ? 'Sending…' : 'Send'}
                 </button>
               </div>
             </div>
           )}
-          {items.length === 0 ? (
+          {list.isLoading ? (
+            <p className="text-xs text-slate-500 py-2">Loading…</p>
+          ) : list.isError ? (
+            <p className="text-xs text-red-600 py-2">Could not load notifications. <button type="button" className="underline" onClick={() => list.refetch()}>Retry</button></p>
+          ) : items.length === 0 ? (
             <p className="text-xs text-slate-500 py-2">No notifications</p>
           ) : (
-            <ul className="space-y-1.5 max-h-96 overflow-y-auto">
+            <ul className="space-y-1.5 max-h-[min(24rem,calc(100dvh-10rem))] overflow-y-auto">
               {items.map((n) => (
                 <li key={n.id}>
                   <button
@@ -171,6 +194,13 @@ function Notifications({ isAdmin }: { isAdmin: boolean }) {
                   </button>
                 </li>
               ))}
+              {list.hasNextPage && (
+                <li>
+                  <button type="button" className="w-full text-xs text-brand-600 py-2 disabled:text-slate-400" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>
+                    {list.isFetchingNextPage ? 'Loading…' : `Show older (${items.length} of ${total})`}
+                  </button>
+                </li>
+              )}
             </ul>
           )}
         </div>

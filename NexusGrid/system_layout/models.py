@@ -1,6 +1,7 @@
 # models.py
 from django.core.cache import cache
 from django.db import models
+from django.db.models.functions import Lower
 from login_manager.models import User
 
 # Layout item types that map to a physical System (vs building/floor/room containers).
@@ -371,16 +372,36 @@ class System(models.Model):
 
     class Meta:
         constraints = [
-            # One System row per real hostname (blank/null hostnames are unlinked placeholders).
+            # One System row per real hostname, ignoring letter case: telemetry, actions and agent
+            # tokens match host names case-insensitively (blank/null hostnames are unlinked placeholders).
             models.UniqueConstraint(
-                fields=['host_name'],
+                Lower('host_name'),
                 condition=models.Q(host_name__gt=''),
-                name='system_host_name_unique_nonempty',
+                name='system_host_name_unique_ci',
             ),
         ]
 
     def __str__(self):
         return f"{self.host_name or self.layout_item.name} - {self.get_status_display()}"
+
+def set_reported_status(host_names, status):
+    """Set the status the agent implies (on = 'active', off = 'inactive') for these computers.
+
+    Host names are matched ignoring case and surrounding spaces, as everywhere else. A machine that
+    someone marked Non-functional keeps that status: only a person decides it is repaired.
+    """
+    from django.db.models.functions import Trim
+    keys = {str(h).strip().lower() for h in host_names if h}
+    if not keys:
+        return 0
+    ids = list(
+        System.objects.annotate(_h=Lower(Trim('host_name')), _n=Lower(Trim('layout_item__name')))
+        .filter(models.Q(_h__in=keys) | models.Q(_n__in=keys))
+        .exclude(status='non-functional')
+        .values_list('pk', flat=True)
+    )
+    return System.objects.filter(pk__in=ids).exclude(status=status).update(status=status) if ids else 0
+
 
 class MaintenancePlan(models.Model):
     """A recurring preventive check for one lab, e.g. "Monthly hardware check, every 30 days".
@@ -396,6 +417,8 @@ class MaintenancePlan(models.Model):
     frequency_days = models.PositiveSmallIntegerField()
     start_date = models.DateField()
     is_active = models.BooleanField(default=True)
+    # Paused periods as [["YYYY-MM-DD", "YYYY-MM-DD" or null], ...]; windows touching one are never "missed".
+    pauses = models.JSONField(default=list, blank=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     created_at = models.DateTimeField(auto_now_add=True)
 

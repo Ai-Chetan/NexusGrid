@@ -176,6 +176,8 @@ export interface Lab {
   systems_count: number;
   current_incharge?: CurrentAssignment | null;
   current_assistant?: CurrentAssignment | null;
+  /** Admins only: current and upcoming holders per role, and free places under the per-lab limit. */
+  staff?: Record<'incharge' | 'assistant', { holders: (CurrentAssignment & { upcoming: boolean })[]; free: number }>;
 }
 
 // ─── Faults ───────────────────────────────────────────────────────────────────
@@ -214,7 +216,7 @@ export interface MaintenanceVisit { performed_by: string; performed_on: string; 
 export interface MaintenanceWindow {
   start: string;
   end: string;
-  state: 'done' | 'missed' | 'open';
+  state: 'done' | 'missed' | 'open' | 'paused';
   visit: MaintenanceVisit | null;
 }
 
@@ -677,6 +679,8 @@ export interface AdminHome {
   labs_needing_attention: LabHealth[];
   stale_faults: WorkFault[];
   stale_requests: WorkRequest[];
+  stale_fault_count?: number;
+  stale_request_count?: number;
   unassigned_work: { faults: number; requests: number; labs_without_assistant: number };
   waiting_accounts: { count: number; recent: { id: number; username: string; date_joined: string }[] };
   spending: { this_month: number; last_month: number; pending_requests: number };
@@ -776,6 +780,9 @@ export interface ReportsDetailData {
   systems: ReportsDetailSystem[];
   faults: ReportsDetailFault[];
   resources: ReportsDetailResource[];
+  /** Most rows sent per list, and how many exist (more than the limit means the list was cut). */
+  limit?: number;
+  totals?: { systems: number; faults: number; resources: number };
 }
 
 // ─── Analytics drill-down ─────────────────────────────────────────────────────

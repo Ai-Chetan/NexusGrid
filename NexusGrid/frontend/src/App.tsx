@@ -20,11 +20,12 @@ const SettingsPage = lazy(() => import('@/pages/settings/SettingsPage'));
 const ProfilePage = lazy(() => import('@/pages/profile/ProfilePage'));
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, isInitialized } = useAuthStore();
+  const { user, isInitialized, loggedOut } = useAuthStore();
   const location = useLocation();
   if (!isInitialized) return <LoadingScreen />;
   if (!user) {
-    if (location.pathname.startsWith('/app')) {
+    // Come back here after signing in, unless this user just signed out (the next person starts on Home).
+    if (location.pathname.startsWith('/app') && !loggedOut) {
       sessionStorage.setItem('login_return_to', location.pathname + location.search);
     }
     return <Navigate to="/login" replace />;

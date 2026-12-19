@@ -228,6 +228,9 @@ def admin_home(scope) -> dict:
         'labs_needing_attention': attention[:25],
         'stale_faults': [_fault_row(f, now) for f in stale_faults],
         'stale_requests': [_request_row(r, now) for r in stale_requests],
+        # The lists stop at 10; the headings show the real totals.
+        'stale_fault_count': open_faults.filter(reported_at__lt=stale_cutoff).count(),
+        'stale_request_count': pending.filter(requested_at__lt=stale_cutoff).count(),
         'unassigned_work': {
             'faults': open_faults.filter(unassigned_q).count(),
             'requests': pending.filter(unassigned_q).count(),

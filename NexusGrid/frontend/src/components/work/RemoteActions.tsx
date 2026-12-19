@@ -1,3 +1,4 @@
+import useSingleFlight from '@/hooks/useSingleFlight';
 /** Run a remote action on one or many computers, and the log of past ones. */
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,6 +34,7 @@ export function RunActionModal({ targets, onClose, onDone }: {
   const action = ACTIONS.find((a) => a.id === kind)!;
   const takesNote = kind === 'message' || !!action.interrupts;
   const where = targets.length === 1 ? targets[0].name : `${targets.length} computers`;
+  const once = useSingleFlight();
   const run = useMutation({
     mutationFn: () => remoteActionsApi.run({ action: kind, message: takesNote ? message.trim() : '', system_ids: targets.map((t) => t.id) }),
     onSuccess: (r) => {
@@ -46,7 +48,7 @@ export function RunActionModal({ targets, onClose, onDone }: {
   });
   return (
     <Modal open onClose={onClose} title={`Action · ${where}`}>
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); run.mutate(); }}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); once(() => run.mutateAsync()); }}>
         {targets.length > 1 && <p className="text-xs text-slate-500 max-h-16 overflow-y-auto">{targets.map((t) => t.name).join(', ')}</p>}
         <div>
           <label className="label" htmlFor="remote-action">What to do</label>

@@ -8,7 +8,8 @@ import { parseSystemCodeFromQrValue } from '@/lib/qr';
 interface Props {
   open: boolean;
   onClose: () => void;
-  onCodeDetected: (code: string) => void;
+  /** May be async; when it finishes and the dialog is still open (e.g. unknown code), scanning goes on. */
+  onCodeDetected: (code: string) => void | Promise<void>;
 }
 
 export default function QrScannerModal({ open, onClose, onCodeDetected }: Props) {
@@ -59,6 +60,16 @@ export default function QrScannerModal({ open, onClose, onCodeDetected }: Props)
     }
 
     let cancelled = false;
+    let lastCode = '';
+    let lastAt = 0;
+    // Hand one code over, then keep scanning if the dialog is still open; the same code is not
+    // re-sent for a few seconds, so an unknown code does not flood the screen with errors.
+    const found = async (code: string) => {
+      if (code === lastCode && Date.now() - lastAt < 4000) return false;
+      lastCode = code; lastAt = Date.now();
+      await onCodeDetected(code);
+      return true;
+    };
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
 
@@ -94,8 +105,8 @@ export default function QrScannerModal({ open, onClose, onCodeDetected }: Props)
                 const results = await detector.detect(canvas);
                 const first = results.find((r) => !!r.rawValue)?.rawValue;
                 const code = first ? parseSystemCodeFromQrValue(first) : null;
-                if (code) {
-                  onCodeDetected(code);
+                if (code && await found(code)) {
+                  if (!cancelled) frameRef.current = requestAnimationFrame(scan);
                   return;
                 }
               } catch {
@@ -108,15 +119,15 @@ export default function QrScannerModal({ open, onClose, onCodeDetected }: Props)
               const image = context.getImageData(0, 0, vw, vh);
               const decoded = jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
               const code = decoded?.data ? parseSystemCodeFromQrValue(decoded.data) : null;
-              if (code) {
-                onCodeDetected(code);
+              if (code && await found(code)) {
+                if (!cancelled) frameRef.current = requestAnimationFrame(scan);
                 return;
               }
             } catch {
               // Keep scanning on transient frame/decoding errors.
             }
           }
-          frameRef.current = requestAnimationFrame(scan);
+          if (!cancelled) frameRef.current = requestAnimationFrame(scan);
         };
 
         frameRef.current = requestAnimationFrame(scan);
@@ -168,11 +179,13 @@ export default function QrScannerModal({ open, onClose, onCodeDetected }: Props)
         {error && <p className="text-xs text-amber-600">{error}</p>}
 
         <div>
-          <label className="label">Manual code entry</label>
+          <label className="label" htmlFor="qr-manual">Manual code entry</label>
           <input
+            id="qr-manual"
             type="text"
             value={manualValue}
             onChange={(e) => setManualValue(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submitManual(); } }}
             className="input"
             placeholder="NGSYS-123"
           />

@@ -17,6 +17,8 @@ interface AuthState {
   labs: MyLab[];
   isLoading: boolean;
   isInitialized: boolean;
+  /** Signed out on purpose: the next person should start on Home, not on this user's page. */
+  loggedOut: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   initialize: () => Promise<void>;
@@ -30,6 +32,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   labs: [],
   isLoading: false,
   isInitialized: false,
+  loggedOut: false,
 
   initialize: async () => {
     if (get().isInitialized) return;
@@ -44,11 +47,17 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   refresh: async () => {
     try {
       const { data } = await authApi.me();
-      const prevRole = get().user?.role;
+      const prev = get();
+      const labsChanged = JSON.stringify(prev.labs.map((l) => l.id)) !== JSON.stringify((data.labs ?? []).map((l) => l.id));
       set({ user: data.user, labs: data.labs ?? [] });
-      if (prevRole && prevRole !== data.user.role) queryClient.clear();
-    } catch {
-      /* 401 is handled by the interceptor */
+      if ((prev.user?.role && prev.user.role !== data.user.role) || labsChanged) queryClient.clear();
+    } catch (err) {
+      // The account is gone or the session ended.
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 401 || status === 403) {
+        clearSessionCaches();
+        set({ user: null, labs: [], isInitialized: true });
+      }
     }
   },
 
@@ -59,7 +68,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       const { data } = await authApi.login({ username, password });
       await fetchCSRFToken();
       clearSessionCaches();
-      set({ user: data.user, labs: data.labs ?? [], isLoading: false });
+      set({ user: data.user, labs: data.labs ?? [], isLoading: false, loggedOut: false });
     } catch (err) {
       set({ isLoading: false });
       throw err;
@@ -67,12 +76,16 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   },
 
   logout: async () => {
+    sessionStorage.removeItem('login_return_to');
+    set({ loggedOut: true });
     try {
       await fetchCSRFToken();
       await authApi.logout();
+    } catch {
+      /* the session may already be gone (account deleted, expired): signed out either way */
     } finally {
       clearSessionCaches();
-      set({ user: null, labs: [], isInitialized: true });
+      set({ user: null, labs: [], isInitialized: true, loggedOut: true });
     }
   },
 
@@ -84,5 +97,11 @@ if (typeof window !== 'undefined') {
   window.addEventListener('auth:unauthorized', () => {
     clearSessionCaches();
     useAuthStore.setState({ user: null, labs: [], isInitialized: true });
+  });
+  let lastCheck = 0;
+  window.addEventListener('auth:forbidden', () => {
+    if (!useAuthStore.getState().user || Date.now() - lastCheck < 10_000) return;
+    lastCheck = Date.now();
+    void useAuthStore.getState().refresh();
   });
 }

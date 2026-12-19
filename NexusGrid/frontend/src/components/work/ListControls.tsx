@@ -5,7 +5,11 @@ import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 /** List filters that live in the URL, so home-page links like ?status=open&sort=risk work. */
 export function useListParams(defaults: Record<string, string>) {
   const [params, setParams] = useSearchParams();
-  const get = (k: string) => params.get(k) ?? defaults[k] ?? '';
+  // A deep link (?highlight=<id>) must find the item whatever its status: widen the status default.
+  const linked = params.has('highlight') && 'status' in defaults ? { ...defaults, status: 'all' } : defaults;
+  const get = (k: string) => params.get(k) ?? linked[k] ?? '';
+  /** Sent to the API so it answers with the page that holds the linked item. */
+  const highlight = params.get('highlight') ?? undefined;
   const set = (patch: Record<string, string>) => setParams((prev) => {
     const next = new URLSearchParams(prev);
     for (const [k, v] of Object.entries(patch)) {
@@ -14,7 +18,7 @@ export function useListParams(defaults: Record<string, string>) {
     if (!('page' in patch)) next.delete('page');
     return next;
   }, { replace: true });
-  return { get, set, params };
+  return { get, set, params, highlight };
 }
 
 export function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
@@ -55,7 +59,7 @@ export function Pager({ page, totalPages, count, onPage }: { page: number; total
 }
 
 /** Scroll to and briefly highlight ?highlight=<id> (notification deep links). */
-export function useHighlight(ids: number[] | undefined, param = 'highlight') {
+export function useHighlight(ids: number[] | undefined, param = 'highlight', shownPage?: number) {
   const [params, setParams] = useSearchParams();
   const target = params.get(param) ? Number(params.get(param)) : null;
   const [active, setActive] = useState<number | null>(target);
@@ -66,9 +70,16 @@ export function useHighlight(ids: number[] | undefined, param = 'highlight') {
     const t1 = window.setTimeout(() => document.getElementById(`row-${active}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
     const t2 = window.setTimeout(() => {
       setActive(null);
-      setParams((p) => { const n = new URLSearchParams(p); n.delete(param); return n; }, { replace: true });
+      setParams((p) => {
+        const n = new URLSearchParams(p);
+        n.delete(param);
+        // Stay where the link landed: keep its page and the widened status filter.
+        if (shownPage && shownPage > 1) n.set('page', String(shownPage));
+        if (!n.has('status')) n.set('status', 'all');
+        return n;
+      }, { replace: true });
     }, 4000);
     return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
-  }, [active, ids, param, setParams]);
+  }, [active, ids, param, setParams, shownPage]);
   return active;
 }

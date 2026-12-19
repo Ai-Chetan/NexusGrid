@@ -41,11 +41,8 @@ class Command(BaseCommand):
         # Unified semantics with the ingest/read sweeps: stale = 'inactive',
         # matched by host_name OR layout-item name (AUD-BUG-008).
         if offline_hostnames:
-            from django.db.models import Q
-            from system_layout.models import System
-            System.objects.filter(
-                Q(host_name__in=offline_hostnames) | Q(layout_item__name__in=offline_hostnames)
-            ).update(status='inactive')
+            from system_layout.models import set_reported_status
+            set_reported_status(offline_hostnames, 'inactive')
 
             from django.core.cache import cache
             cache.delete_many(['dashboard_metrics_v1', 'report_metrics_v1', 'monitoring_latest_v1'])

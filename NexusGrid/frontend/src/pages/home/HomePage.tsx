@@ -82,7 +82,7 @@ function LabHealthCard({ lab, staleAfter }: { lab: LabHealth; staleAfter: number
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="font-semibold text-slate-900 dark:text-white truncate">{lab.name}</p>
-          <p className="text-xs text-slate-500 truncate">{lab.location || lab.code || 'Lab'}</p>
+          <p className="text-xs text-slate-500 line-clamp-2 md:truncate">{lab.location || lab.code || 'Lab'}</p>
         </div>
         <Ring value={up} total={lab.systems} size={52} color={h.fill} label="Machines working" />
       </div>
@@ -131,7 +131,7 @@ function AdminView({ data }: { data: AdminHome }) {
         <Stat icon={UserPlus} label="Waiting for access" value={waiting.count} sub="accounts with no role yet" tone={waiting.count ? 'warn' : 'default'}
           to="/app/people?role=No%20Roles" />
         <Stat icon={IndianRupee} label="Spent this month" value={rupees(spending.this_month)}
-          sub={`${rupees(spending.last_month)} last month`} to="/app/reports" />
+          sub={`${rupees(spending.last_month)} last month`} to="/app/reports?tab=oversight" />
         <Stat icon={Laptop} label="Requests for you" value={totals.equipment_pending + totals.forwarded_requests}
           sub={`${totals.equipment_pending} equipment · ${totals.forwarded_requests} for labs · ${totals.equipment_submitted} with management`}
           tone={totals.equipment_pending + totals.forwarded_requests ? 'warn' : 'good'}
@@ -168,27 +168,27 @@ function AdminView({ data }: { data: AdminHome }) {
       </Section>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <Section title={`Faults open more than ${data.stale_after_days} days`} count={data.stale_faults.length} icon={AlertTriangle} tone="red"
+        <Section title={`Faults open more than ${data.stale_after_days} days`} count={data.stale_fault_count ?? data.stale_faults.length} icon={AlertTriangle} tone="red"
           action={<Link to="/app/issues?status=open&sort=oldest" className="text-xs font-medium text-brand-600">All open faults</Link>}>
           {data.stale_faults.length === 0 ? <Empty>No stale faults.</Empty> : data.stale_faults.map((f) => (
             <div key={f.id} className={cn('tbl-row', FAULT_COLS)}>
               <RiskBadge risk={f.risk} />
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium truncate"><MachineLink itemId={f.item_id}>{f.host}</MachineLink> <span className="text-slate-500 font-normal">· {f.lab ?? 'No lab'}</span></p>
-                <p className="text-xs text-slate-500 truncate">{f.summary}</p>
+                <p className="text-sm font-medium break-words md:truncate"><MachineLink itemId={f.item_id}>{f.host}</MachineLink> <span className="text-slate-500 font-normal">· {f.lab ?? 'No lab'}</span></p>
+                <p className="text-xs text-slate-500 line-clamp-2 md:truncate">{f.summary}</p>
               </div>
               <span><StatusBadge status={f.status} /></span>
               <span className="text-right"><Age days={f.age_days} staleAfter={data.stale_after_days} /></span>
             </div>
           ))}
         </Section>
-        <Section title={`Requests waiting more than ${data.stale_after_days} days`} count={data.stale_requests.length} icon={Package} tone="sky"
-          action={<Link to="/app/issues?tab=needs" className="text-xs font-medium text-brand-600">All pending</Link>}>
+        <Section title={`Requests waiting more than ${data.stale_after_days} days`} count={data.stale_request_count ?? data.stale_requests.length} icon={Package} tone="sky"
+          action={<Link to="/app/requests?tab=lab&status=Pending&sort=oldest" className="text-xs font-medium text-brand-600">All pending</Link>}>
           {data.stale_requests.length === 0 ? <Empty>No stale requests.</Empty> : data.stale_requests.map((r) => (
             <div key={r.id} className={cn('tbl-row', REQ_COLS)}>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium truncate">{r.name} <span className="text-slate-400">×{r.quantity}</span></p>
-                <p className="text-xs text-slate-500 truncate"><MachineLink itemId={r.item_id}>{r.host}</MachineLink> · {r.lab ?? 'No lab'} · {r.requested_by}</p>
+                <p className="text-sm font-medium break-words md:truncate">{r.name} <span className="text-slate-400">×{r.quantity}</span></p>
+                <p className="text-xs text-slate-500 line-clamp-2 md:truncate"><MachineLink itemId={r.item_id}>{r.host}</MachineLink> · {r.lab ?? 'No lab'} · {r.requested_by}</p>
               </div>
               <span className="text-right"><Age days={r.age_days} staleAfter={data.stale_after_days} /></span>
               <Link to={r.with_admin ? `/app/requests?tab=lab&highlight=${r.id}` : `/app/issues?tab=needs&highlight=${r.id}`} className="btn-secondary !py-1 !px-2.5 text-xs justify-self-end">Decide</Link>
@@ -245,9 +245,9 @@ function AssistantView({ data }: { data: AssistantHome }) {
                 <div key={f.id} className={cn('tbl-row', FAULT_COLS_ACT)}>
                   <RiskBadge risk={f.risk} />
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium truncate"><MachineLink itemId={f.item_id}>{f.host}</MachineLink>
+                    <p className="text-sm font-medium break-words md:truncate"><MachineLink itemId={f.item_id}>{f.host}</MachineLink>
                       <span className="font-normal text-slate-500"> · {f.lab} · {f.type}</span></p>
-                    <p className="text-xs text-slate-500 truncate">{f.summary}</p>
+                    <p className="text-xs text-slate-500 line-clamp-2 md:truncate">{f.summary}</p>
                   </div>
                   <span><StatusBadge status={f.status} /></span>
                   <span className="text-right"><Age days={f.age_days} staleAfter={data.stale_after_days} /></span>
@@ -281,8 +281,8 @@ function AssistantView({ data }: { data: AssistantHome }) {
         {data.requests.items.length === 0 ? <Empty>No pending requests.</Empty> : data.requests.items.map((r) => (
           <div key={r.id} className={cn('tbl-row', REQ_COLS)}>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium truncate">{r.name} <span className="text-slate-400">×{r.quantity}</span></p>
-              <p className="text-xs text-slate-500 truncate"><MachineLink itemId={r.item_id}>{r.host}</MachineLink> · {r.lab} · {r.requested_by}</p>
+              <p className="text-sm font-medium break-words md:truncate">{r.name} <span className="text-slate-400">×{r.quantity}</span></p>
+              <p className="text-xs text-slate-500 line-clamp-2 md:truncate"><MachineLink itemId={r.item_id}>{r.host}</MachineLink> · {r.lab} · {r.requested_by}</p>
             </div>
             <span className="text-right"><Age days={r.age_days} staleAfter={data.stale_after_days} /></span>
             <button className="btn-secondary !py-1 !px-2.5 text-xs justify-self-end"
@@ -333,8 +333,8 @@ function InchargeView({ data }: { data: InchargeHome }) {
           {data.my_faults.length === 0 ? <Empty>Nothing reported recently.</Empty> : data.my_faults.map((f) => (
             <div key={f.id} className="tbl-row md:grid-cols-[minmax(0,1fr)_124px_96px]">
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium truncate"><MachineLink itemId={f.item_id}>{f.host}</MachineLink> <span className="font-normal text-slate-500">· {f.lab}</span></p>
-                <p className="text-xs text-slate-500 truncate">{f.summary}</p>
+                <p className="text-sm font-medium break-words md:truncate"><MachineLink itemId={f.item_id}>{f.host}</MachineLink> <span className="font-normal text-slate-500">· {f.lab}</span></p>
+                <p className="text-xs text-slate-500 line-clamp-2 md:truncate">{f.summary}</p>
               </div>
               <span><StatusBadge status={f.status} /></span>
               <span className="text-xs text-slate-500 md:text-right">{timeAgo(f.resolved_at ?? f.reported_at)}</span>
@@ -345,8 +345,8 @@ function InchargeView({ data }: { data: InchargeHome }) {
           {data.my_requests.length === 0 ? <Empty>Nothing requested recently.</Empty> : data.my_requests.map((r) => (
             <div key={r.id} className="tbl-row md:grid-cols-[minmax(0,1fr)_110px_96px]">
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium truncate">{r.name} <span className="text-slate-400">×{r.quantity}</span></p>
-                <p className="text-xs text-slate-500 truncate">{r.host} · {r.lab}</p>
+                <p className="text-sm font-medium break-words md:truncate">{r.name} <span className="text-slate-400">×{r.quantity}</span></p>
+                <p className="text-xs text-slate-500 line-clamp-2 md:truncate">{r.host} · {r.lab}</p>
               </div>
               <span><StatusBadge status={r.status} /></span>
               <span className="text-xs text-slate-500 md:text-right">{timeAgo(r.provided_at ?? r.requested_at)}</span>

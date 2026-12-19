@@ -1,3 +1,4 @@
+import AgentDownloadButton from '@/components/work/AgentDownloadButton';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -55,7 +56,7 @@ export default function MachinesPage() {
         icon={Activity} tone="emerald"
         title="Machines"
         description={isAdmin ? 'Every machine running the monitoring agent.' : 'Machines in your labs running the monitoring agent.'}
-        actions={<button className="btn-ghost" onClick={() => refetch()} aria-label="Refresh"><RefreshCw className={cn('w-4 h-4', isFetching && 'animate-spin')} /></button>}
+        actions={<div className="flex items-center gap-2"><AgentDownloadButton className="!py-1.5" /><button className="btn-ghost" onClick={() => refetch()} aria-label="Refresh"><RefreshCw className={cn('w-4 h-4', isFetching && 'animate-spin')} /></button></div>}
       />
       <TabLinks tabs={[{ id: 'machines', label: 'Machines' }, { id: 'actions', label: 'Action log' }]} active={tab} />
       {tab === 'actions' ? <div className="card overflow-hidden"><ActionLog /></div> : <>

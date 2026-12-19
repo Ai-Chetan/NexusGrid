@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { HEALTH_STYLE } from '@/components/common/viz';
 import type { Health, LayoutChild, RoomSummary } from '@/types';
 import { plural } from './Tiles';
-import { byPlacement } from './itemMeta';
+import { byFloorLevel, byPlacement } from './itemMeta';
 
 const WINDOW: Record<Health, string> = {
   bad: 'bg-red-500',
@@ -28,7 +28,7 @@ function storeys(b: LayoutChild): { key: string; name: string; rooms: RoomSummar
     if (!byFloor.has(key)) byFloor.set(key, { key, name: r.floor_name ?? '', rooms: [] });
     byFloor.get(key)!.rooms.push(r);
   }
-  const list = [...byFloor.values()].sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
+  const list = [...byFloor.values()].sort(byFloorLevel).reverse();
   const blanks = Math.max(0, (b.child_count ?? 0) - list.length);
   return [...Array.from({ length: blanks }, (_, i) => ({ key: `blank-${i}`, name: '', rooms: [] })), ...list];
 }

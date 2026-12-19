@@ -30,10 +30,11 @@ function EditOwnFault({ fault, onClose }: { fault: FaultReport | null; onClose: 
         <select className="input" value={faultType} onChange={(e) => setFaultType(e.target.value)} aria-label="Type">
           <option>Hardware</option><option>Software</option><option>Network</option>
         </select>
-        <textarea className="input resize-none" rows={4} value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Description" />
+        <textarea className="input resize-none" rows={4} value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Description" maxLength={5000} />
+        {description.trim().length < 10 && <p className="text-xs text-amber-600">Describe the problem in at least 10 characters.</p>}
         <div className="flex gap-2">
           <button className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
-          <button className="btn-primary flex-1" disabled={!description.trim() || mutation.isPending} onClick={() => mutation.mutate()}>Save</button>
+          <button className="btn-primary flex-1" disabled={description.trim().length < 10 || mutation.isPending} onClick={() => mutation.mutate()}>Save</button>
         </div>
       </div>
     </Modal>
@@ -106,20 +107,20 @@ const ADMIN_COLS = 'md:grid-cols-[52px_minmax(0,1fr)_130px_150px_150px_112px]';
 export default function FaultList() {
   const { isAdmin, isAssistant, isIncharge, canHandleFaults } = useAbilities();
   const qc = useQueryClient();
-  const { get, set } = useListParams({ status: isIncharge ? 'all' : 'open', sort: isAssistant ? 'risk' : 'newest', time: 'all', search: '', page: '1' });
+  const { get, set, highlight: linkTo } = useListParams({ status: isIncharge ? 'all' : 'open', sort: isAssistant ? 'risk' : 'newest', time: 'all', search: '', page: '1' });
   const [statusTarget, setStatusTarget] = useState<FaultLike | null>(null);
   const [editTarget, setEditTarget] = useState<FaultReport | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FaultReport | null>(null);
   const [rateTarget, setRateTarget] = useState<FaultReport | null>(null);
   const page = Number(get('page')) || 1;
-  const filters = { status: get('status'), sort: get('sort'), time: get('time'), search: get('search'), page, page_size: 20 };
+  const filters = { status: get('status'), sort: get('sort'), time: get('time'), search: get('search'), page, page_size: 20, highlight: linkTo };
 
   const { data, isLoading, isError, refetch, dataUpdatedAt } = useQuery<PaginatedResponse<FaultReport>>({
     queryKey: ['faults', filters],
     queryFn: ({ signal }) => faultsApi.list(filters, signal).then((r) => r.data),
     placeholderData: (prev) => prev,
   });
-  const highlight = useHighlight(data?.results.map((f) => f.fault_id));
+  const highlight = useHighlight(data?.results.map((f) => f.fault_id), 'highlight', data?.page);
   const cols = isAdmin ? ADMIN_COLS : COLS;
 
   const remove = useMutation({

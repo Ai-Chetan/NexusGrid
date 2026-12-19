@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+from datetime import timedelta
 
 from django.contrib.auth import authenticate, login, logout
 from django.core.cache import cache
@@ -32,7 +33,9 @@ from monitoring import release, remote
 from monitoring.models import AgentCredential, MachineActivity, SystemCurrent, SystemInfo
 from resources.models import EquipmentRequest, ResourceRequest
 from system_layout.models import (
-    ALLOWED_CHILDREN, SYSTEM_TYPES, Lab, LabAssignment, LayoutItem, MonitoringConfig, PrivilegesConfig, System,
+    ALLOWED_CHILDREN, SYSTEM_TYPES, Lab, LabAssignment, LayoutItem, MaintenancePlan, MaintenanceVisit, MonitoringConfig,
+    PrivilegesConfig,
+    System,
 )
 
 from .access import (
@@ -53,7 +56,7 @@ from .serializers import (
 )
 from .services.notifications import admin_user_ids, create_notifications, lab_assistant_ids_for_lab
 from .services.uptime import calculate_daily_uptime as _calculate_daily_uptime  # noqa: F401 (monitoring ingest imports it)
-from .services.uptime import intraday_blocks
+from .services.uptime import _boot_keys, intraday_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,15 @@ def _int_or_none(value):
     try:
         return int(value)
     except (TypeError, ValueError):
+        return None
+
+
+def _parse_date(value):
+    """YYYY-MM-DD to a date, or None for anything else (bad input is ignored, never a 500)."""
+    from datetime import date
+    try:
+        return date.fromisoformat(_as_str(value)[:10]) if value else None
+    except ValueError:
         return None
 
 
@@ -109,10 +121,24 @@ class StandardPagination(PageNumberPagination):
 
 
 def _paginate(request, qs, serialize, page_size=15):
+    """One page of qs. A page past the end gives the last page (e.g. after deleting its only row);
+    ?highlight=<pk> gives the page that holds that row, so links from notifications land on it."""
+    from django.core.paginator import Paginator
+
     paginator = StandardPagination()
     paginator.page_size = page_size
-    page = paginator.paginate_queryset(qs, request)
-    return paginator.get_paginated_response(serialize(page))
+    size = paginator.get_page_size(request) or page_size
+    pages = Paginator(qs, size)
+    number = max(1, _int_or_none(request.GET.get('page')) or 1)
+    highlight = _int_or_none(request.GET.get('highlight'))
+    if highlight is not None:
+        pks = list(qs.values_list('pk', flat=True)[:20000])
+        if highlight in pks:
+            number = pks.index(highlight) // size + 1
+    number = min(number, max(1, pages.num_pages))
+    paginator.request = request
+    paginator.page = pages.page(number)
+    return paginator.get_paginated_response(serialize(list(paginator.page)))
 
 
 def _labs_for_user(user):
@@ -139,39 +165,57 @@ def get_csrf_token(request):
     return JsonResponse({'csrfToken': get_token(request)})
 
 
+CONTACT_TOPICS = {
+    'demo': 'Request a demo', 'pricing': 'Pricing / licensing', 'support': 'Technical support',
+    'feature': 'Feature request', 'other': 'Other',
+}
+
+
 class ContactView(APIView):
     """Landing-page contact form: validated, throttled, mailed to ADMINS."""
     permission_classes = [AllowAny]
 
     def post(self, request):
         from django.conf import settings
-        from django.core.mail import send_mail
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from django.core.mail import EmailMessage
+        from django.core.validators import validate_email
 
         if not getattr(settings, 'CONTACT_FORM_ENABLED', False):
             return Response({'detail': 'Contact form is currently unavailable.'}, status=503)
-        if _rate_limit_exceeded(f'contact:{_client_ip(request)}', 5, 3600):
-            return Response({'detail': 'Too many messages. Please try again later.'}, status=429)
-        name = _as_str(request.data.get('name', ''))[:100]
-        email = _as_str(request.data.get('email', ''))[:254]
-        subject = _as_str(request.data.get('subject', ''))[:200]
-        message = _as_str(request.data.get('message', ''))[:5000]
+        name = _as_str(request.data.get('name', ''))
+        email = _as_str(request.data.get('email', ''))
+        topic = _as_str(request.data.get('subject', ''))
+        message = _as_str(request.data.get('message', ''))
         errors = {}
         if not name:
-            errors['name'] = 'Name is required.'
-        if not email or '@' not in email:
-            errors['email'] = 'A valid email is required.'
-        if not subject:
-            errors['subject'] = 'Subject is required.'
+            errors['name'] = 'Please enter your name.'
+        elif len(name) > 100:
+            errors['name'] = 'Name must be at most 100 characters.'
+        try:
+            validate_email(email)
+            if len(email) > 254:
+                raise DjangoValidationError('too long')
+        except DjangoValidationError:
+            errors['email'] = 'Please enter a valid e-mail address.'
+        if topic and topic not in CONTACT_TOPICS:
+            errors['subject'] = 'Choose one of the listed topics.'
         if not message:
-            errors['message'] = 'Message is required.'
+            errors['message'] = 'Please write a message.'
+        elif len(message) > 5000:
+            errors['message'] = f'The message is {len(message)} characters long; the limit is 5000.'
         if errors:
             return Response(errors, status=400)
+        # Only messages that could be sent count toward the limit (typos must not lock a visitor out).
+        if _rate_limit_exceeded(f'contact:{_client_ip(request)}', 5, 3600):
+            return Response({'detail': 'You have sent several messages in the last hour. Please try again later.'}, status=429)
         recipients = [addr for _, addr in getattr(settings, 'ADMINS', []) if addr]
         if not recipients:
             return Response({'detail': 'Contact form is currently unavailable.'}, status=503)
+        subject = CONTACT_TOPICS.get(topic, 'General enquiry')
         try:
-            send_mail(f'[NexusGrid contact] {subject}', f'From: {name} <{email}>\n\n{message}',
-                      settings.DEFAULT_FROM_EMAIL, recipients, fail_silently=False)
+            EmailMessage(f'[NexusGrid contact] {subject}', f'From: {name} <{email}>\nTopic: {subject}\n\n{message}',
+                         settings.DEFAULT_FROM_EMAIL, recipients, reply_to=[email]).send(fail_silently=False)
         except Exception:
             logger.warning('contact.mail_failed email=%s', email)
             return Response({'detail': 'Could not send your message. Please try again.'}, status=503)
@@ -188,18 +232,17 @@ class LoginView(APIView):
     def post(self, request):
         username = _as_str(request.data.get('username', ''))
         password = request.data.get('password', '') or ''
-        throttle_key = f'login:{_client_ip(request)}:{username.lower()}'
+        # Username (any case) or e-mail; one lockout counter per account, whichever is typed.
+        account = (User.objects.filter(username__iexact=username).first()
+                   or User.objects.filter(email__iexact=username).first()) if username else None
+        throttle_key = f'login:{_client_ip(request)}:' + (f'user{account.pk}' if account else username.lower())
         try:
             if (cache.get(throttle_key) or 0) >= 10:
                 logger.warning('auth.login.throttled ip=%s username=%s', _client_ip(request), username)
                 return Response({'detail': 'Too many failed attempts. Try again later.'}, status=429)
         except Exception:
             pass
-        user = authenticate(request, username=username, password=password)
-        if user is None:
-            match = User.objects.filter(email__iexact=username).first()
-            if match:
-                user = authenticate(request, username=match.username, password=password)
+        user = authenticate(request, username=account.username, password=password) if account else None
         if user:
             cache.delete(throttle_key)
             login(request, user)
@@ -337,14 +380,15 @@ class ForgotPasswordVerifyView(APIView):
             _otp_record_failed_attempt('forgot', email)
             remaining = OTP_MAX_ATTEMPTS - (cache.get(_otp_attempt_key('forgot', email)) or 0)
             return Response({'detail': f'Incorrect OTP. {max(remaining, 0)} attempt(s) remaining.'}, status=400)
-        if not new_password or len(new_password) < 8:
-            return Response({'new_password': 'Password must be at least 8 characters.'}, status=400)
         if new_password != confirm_password:
             return Response({'confirm_password': 'Passwords do not match.'}, status=400)
-        user = User.objects.filter(pk=otp_data['user_id']).first()
+        user = User.objects.filter(pk=otp_data['user_id'], is_active=True).first()
         if user is None:
             del request.session[_FORGOT_OTP_KEY]
             return Response({'detail': 'User not found.'}, status=400)
+        problem = _password_problem(new_password, user)
+        if problem:
+            return Response({'new_password': problem}, status=400)
         user.set_password(new_password)
         user.save()
         del request.session[_FORGOT_OTP_KEY]
@@ -644,7 +688,10 @@ class LayoutViewView(ScopedAPIView):
                             'id': a.id, 'user_id': a.user_id, 'username': a.user.username,
                             'role_type': a.role_type, 'start_date': a.start_date, 'end_date': a.end_date,
                         }
-                        for a in LabAssignment.active_qs().filter(lab=lab).select_related('user')
+                        # Current and upcoming: an upcoming one counts toward the lab's limit, so it must be visible.
+                        for a in LabAssignment.objects.filter(lab=lab).filter(
+                            Q(end_date__isnull=True) | Q(end_date__gte=timezone.localdate())
+                        ).select_related('user').order_by('start_date', 'id')
                     ]
 
         return Response({
@@ -742,38 +789,108 @@ class LayoutBulkView(ScopedAPIView):
             if not scope.can_edit_item(item):
                 return Response({'detail': 'You can only change devices inside your labs.'}, status=403)
 
+        from .services.layout_ops import host_name_clash
+
+        # Devices that get a new name, or go away, free their old name for the others in this save.
+        delete_ids = {_int_or_none(d) for d in deletes}
+        renames = {}
+        for u in updates:
+            item = items.get(_int_or_none(u.get('id')))
+            if item is None:
+                return Response({'detail': 'Each update needs an id.'}, status=400)
+            name = u.get('name')
+            if item.item_type in SYSTEM_TYPES and isinstance(name, str) and name.strip() != item.name:
+                renames[item.id] = name.strip()
+        refusal = _history_refusal(scope, [items[i] for i in delete_ids if i in items])
+        if refusal:
+            return Response({'detail': refusal}, status=403)
+        if renames:
+            freed = [items[i].system.id for i in (set(renames) | delete_ids)
+                     if i in items and getattr(items[i], 'system', None)]
+            clash = host_name_clash(renames.values(), scope, keep_out_ids=freed)
+            if clash:
+                return Response({'detail': clash}, status=400)
+
         now = timezone.now()
-        renamed = 0
+        moved = renamed = 0
         with transaction.atomic():
+            for d in deletes:
+                _delete_layout_item(items[_int_or_none(d)])
+            if renames:
+                # Clear the old names first so that two devices can swap names.
+                for item_id in renames:
+                    System.objects.filter(layout_item_id=item_id).update(host_name=f'__renaming_{item_id}')
             for u in updates:
                 item = items[_int_or_none(u.get('id'))]
+                if item.id in delete_ids:
+                    continue
+                before = (item.name, item.position_x, item.position_y)
                 ser = LayoutItemUpdateSerializer(item, data=u, partial=True)
                 if not ser.is_valid():
                     transaction.set_rollback(True)
-                    return Response({'detail': f'Item {item.id}: {ser.errors}'}, status=400)
-                old_name = item.name
+                    return Response({'detail': f'{item.name}: {_first_error(ser.errors)}'}, status=400)
                 ser.save()
-                if item.name != old_name:
+                if item.name != before[0]:
                     renamed += 1
                     _sync_names(item, request.user, now)
-            for d in deletes:
-                _delete_layout_item(items[_int_or_none(d)])
+                elif (item.position_x, item.position_y) != before[1:]:
+                    moved += 1
         rooms = {i.parent_id if i.item_type in SYSTEM_TYPES else i.id for i in items.values()}
-        if updates or deletes:
-            _notify_admins_layout_change(
-                request.user,
-                f'{len(updates)} updated ({renamed} renamed), {len(deletes)} deleted',
-                next(iter(rooms)) if len(rooms) == 1 else None,
-            )
-        return Response({'updated': len(updates), 'deleted': len(deletes)})
+        if moved or renamed or deletes:
+            parts = [f'{n} {label}' for n, label in ((moved, 'moved'), (renamed, 'renamed'), (len(deletes), 'deleted')) if n]
+            _notify_admins_layout_change(request.user, ', '.join(parts), next(iter(rooms)) if len(rooms) == 1 else None)
+        return Response({'updated': moved + renamed, 'deleted': len(deletes)})
+
+
+def _first_error(errors):
+    """One readable message from serializer errors."""
+    if isinstance(errors, dict):
+        for value in errors.values():
+            return _first_error(value)
+    if isinstance(errors, list) and errors:
+        return _first_error(errors[0])
+    return str(errors)
 
 
 def _sync_names(item, user, now):
-    """Keep Lab.lab_name / System.host_name in step with a renamed layout item."""
+    """Keep Lab.lab_name / Lab.location / System.host_name in step with a renamed layout item."""
     if item.item_type == 'room':
         Lab.objects.filter(layout_item=item).update(lab_name=item.name)
     elif item.item_type in SYSTEM_TYPES:
         System.objects.filter(layout_item=item).update(host_name=item.name, updated_at=now, updated_by=user)
+    else:
+        # A building or floor: the labs below it carry its name in their location.
+        for lab in Lab.objects.filter(Q(layout_item__parent=item) | Q(layout_item__parent__parent=item)).select_related('layout_item'):
+            lab.location = ' > '.join(a.name for a in lab.layout_item.get_ancestors()) or 'Unknown'
+            lab.save(update_fields=['location'])
+
+
+def _delete_impact(items):
+    """What deleting these layout items (and everything inside them) takes with it."""
+    ids = [i.id for i in items]
+    under = Q(layout_item_id__in=ids) | Q(layout_item__parent_id__in=ids) | Q(layout_item__parent__parent_id__in=ids) \
+        | Q(layout_item__parent__parent__parent_id__in=ids)
+    systems = System.objects.filter(under)
+    labs = Lab.objects.filter(Q(layout_item_id__in=ids) | Q(layout_item__parent_id__in=ids) | Q(layout_item__parent__parent_id__in=ids))
+    return {
+        'devices': systems.count(),
+        'labs': labs.count(),
+        'faults': FaultReport.objects.filter(system_name__in=systems).count(),
+        'requests': ResourceRequest.objects.filter(system_name__in=systems).count(),
+        'assignments': LabAssignment.objects.filter(lab__in=labs).count(),
+        'maintenance_plans': MaintenancePlan.objects.filter(lab__in=labs).count(),
+    }
+
+
+def _history_refusal(scope, items):
+    """Lab assistants may not delete devices that have fault or request history (admins decide)."""
+    if scope.is_admin:
+        return None
+    impact = _delete_impact(items)
+    if impact['faults'] or impact['requests']:
+        return (f"These devices have {impact['faults']} fault report(s) and {impact['requests']} request(s) on record, "
+                'which would be deleted with them. Ask an administrator to remove them.')
+    return None
 
 
 def _delete_layout_item(item):
@@ -808,6 +925,13 @@ class LayoutItemDetailView(ScopedAPIView):
         ser = LayoutItemUpdateSerializer(item, data=request.data, partial=True)
         if not ser.is_valid():
             return Response(ser.errors, status=400)
+        new_name = ser.validated_data.get('name')
+        if item.item_type in SYSTEM_TYPES and new_name and new_name.strip() != item.name:
+            from .services.layout_ops import host_name_clash
+            system = getattr(item, 'system', None)
+            clash = host_name_clash([new_name.strip()], self.scope, keep_out_ids=[system.id] if system else [])
+            if clash:
+                return Response({'detail': clash}, status=400)
         with transaction.atomic():
             old_name = item.name
             ser.save()
@@ -827,11 +951,26 @@ class LayoutItemDetailView(ScopedAPIView):
                 {'detail': f'This item has {child_count} direct child item(s). Pass ?force=true to delete the whole subtree.'},
                 status=400,
             )
+        refusal = _history_refusal(self.scope, [item])
+        if refusal:
+            return Response({'detail': refusal}, status=403)
         summary, room_id = f"deleted {item.item_type} '{item.name}'", item.parent_id
         with transaction.atomic():
             _delete_layout_item(item)
         transaction.on_commit(lambda: _notify_admins_layout_change(request.user, summary, room_id))
         return Response(status=204)
+
+
+class LayoutDeleteImpactView(ScopedAPIView):
+    """GET ?ids=1,2: what a delete of these items would remove, for the confirmation dialog."""
+    roles = ADMIN_ASSISTANT
+
+    def get(self, request):
+        ids = {_int_or_none(x) for x in _as_str(request.GET.get('ids', '')).split(',')}
+        ids.discard(None)
+        items = list(self.scope.layout_items().filter(id__in=list(ids)[:5000]))
+        refusal = _history_refusal(self.scope, items)
+        return Response({**_delete_impact(items), 'allowed': refusal is None, 'detail': refusal})
 
 
 class LayoutBreadcrumbView(ScopedAPIView):
@@ -991,10 +1130,10 @@ def _filter_work(request, qs, *, time_field, search_fields, status_iexact=False)
             qs = qs.filter(**{f'{time_field}__gte': now - timezone.timedelta(days=7)})
         elif t == 'month':
             qs = qs.filter(**{f'{time_field}__gte': now - timezone.timedelta(days=30)})
-    if request.GET.get('start'):
-        qs = qs.filter(**{f'{time_field}__date__gte': request.GET['start']})
-    if request.GET.get('end'):
-        qs = qs.filter(**{f'{time_field}__date__lte': request.GET['end']})
+    for param, lookup in (('start', 'gte'), ('end', 'lte')):
+        day = _parse_date(request.GET.get(param))
+        if day is not None:
+            qs = qs.filter(**{f'{time_field}__date__{lookup}': day})
     lab_id = _int_or_none(request.GET.get('lab_id'))
     if lab_id is not None:
         qs = qs.filter(system_name__lab_id=lab_id)
@@ -1073,9 +1212,9 @@ class FaultDetailView(ScopedAPIView):
             update_fields = []
             if 'description' in request.data:
                 desc = request.data['description']
-                if not isinstance(desc, str) or not desc.strip():
-                    return Response({'description': 'Description must be a non-empty string.'}, status=400)
-                fault.description = desc
+                if not isinstance(desc, str) or len(desc.strip()) < 10:
+                    return Response({'description': 'Describe the problem in at least 10 characters.'}, status=400)
+                fault.description = desc.strip()
                 update_fields.append('description')
             if 'fault_type' in request.data:
                 if request.data['fault_type'] not in dict(FaultReport.FAULT_CHOICES):
@@ -1132,6 +1271,8 @@ class FaultDetailView(ScopedAPIView):
 
     def delete(self, request, pk):
         fault = self._get(pk)   # Incharge scope = own reports only
+        if request.user.role == INCHARGE and fault.status == 'resolved':
+            return Response({'detail': 'A resolved fault is part of the lab history and cannot be deleted.'}, status=400)
         fault.delete()
         return Response(status=204)
 
@@ -1212,8 +1353,8 @@ class ResourceDetailView(ScopedAPIView):
                     update_fields.append(field)
             if 'quantity' in request.data:
                 qty = _int_or_none(request.data['quantity'])
-                if qty is None or qty < 1:
-                    return Response({'quantity': 'Must be a positive integer.'}, status=400)
+                if qty is None or not 1 <= qty <= 100000:
+                    return Response({'quantity': 'Enter a quantity from 1 to 100000.'}, status=400)
                 resource.quantity = qty
                 update_fields.append('quantity')
             if 'cost' in request.data:
@@ -1274,7 +1415,10 @@ class ResourceDetailView(ScopedAPIView):
         return Response(ResourceRequestSerializer(self._get(pk)).data)
 
     def delete(self, request, pk):
-        self._get(pk).delete()   # Incharge scope = own requests only
+        resource = self._get(pk)   # Incharge scope = own requests only
+        if request.user.role == INCHARGE and resource.status != 'Pending':
+            return Response({'detail': 'Only a pending request can be withdrawn.'}, status=400)
+        resource.delete()
         return Response(status=204)
 
 
@@ -1548,7 +1692,12 @@ class ReportsDetailView(ScopedAPIView):
                 'provided_at': r.provided_at.isoformat() if r.provided_at else '',
                 'provided_by': r.provided_by.username if r.provided_by else '',
             })
-        return Response({'generated_at': timezone.now().isoformat(), 'systems': systems, 'faults': faults, 'resources': resources})
+        # Say when a list was cut, so the PDF can tell the reader instead of silently stopping.
+        totals = {'systems': systems_qs.count() if len(systems) == limit else len(systems),
+                  'faults': faults_qs.count() if len(faults) == limit else len(faults),
+                  'resources': resources_qs.count() if len(resources) == limit else len(resources)}
+        return Response({'generated_at': timezone.now().isoformat(), 'systems': systems, 'faults': faults,
+                         'resources': resources, 'limit': limit, 'totals': totals})
 
 
 class AdminStaffActivityView(ScopedAPIView):
@@ -1624,7 +1773,8 @@ class FaultFeedbackView(ScopedAPIView):
                 message = f"{user.username} rated the fix for fault #{fault.fault_id} on {host} {data['rating']}/5."
                 recipients = {fault.resolved_by_id}
             create_notifications(recipient_ids=recipients, message=message, related_to='fault_status_update',
-                                 related_id=fault.fault_id, created_by_id=user.id)
+                                 related_id=fault.fault_id, target_url=f'/app/issues?highlight={fault.fault_id}',
+                                 created_by_id=user.id)
         return Response(FaultReportSerializer(self._get(pk)).data)
 
 
@@ -1671,6 +1821,10 @@ class MaintenancePlanDetailView(ScopedAPIView):
         if changes_windows and plan.visits.exists():
             return Response({'detail': 'Checks were already logged against this schedule. '
                                        'Pause this plan and create a new one to change its dates or frequency.'}, status=400)
+        if 'is_active' in ser.validated_data:
+            from .services.maintenance import record_pause
+            record_pause(plan, ser.validated_data['is_active'])
+            plan.save(update_fields=['pauses'])
         ser.save()
         return Response(plan_rows(plans_for_scope(self.scope).filter(pk=pk))[0])
 
@@ -1736,7 +1890,7 @@ class StaffPerformanceView(ScopedAPIView):
 
 
 class AdminTaskSheetView(ScopedAPIView):
-    """Faults and requests one staff member filed in a date range. Assistants: their own only."""
+    """Faults and requests one staff member filed or handled in a date range. Assistants: their own only."""
     roles = ADMIN_ASSISTANT
 
     def get(self, request):
@@ -1749,20 +1903,31 @@ class AdminTaskSheetView(ScopedAPIView):
         if not (start and end):
             return Response({'detail': 'start and end (YYYY-MM-DD) are required.'}, status=400)
         target = Scope.get_or_404(User.objects.all(), pk=int(user_id))
-        faults = (FaultReport.objects.filter(reported_by=target, reported_at__date__gte=start, reported_at__date__lte=end)
-                  .select_related('system_name', 'system_name__lab').order_by('reported_at'))
-        resources = (ResourceRequest.objects.filter(requested_by=target, requested_at__date__gte=start, requested_at__date__lte=end)
-                     .select_related('system_name', 'system_name__lab').order_by('requested_at'))
+        # Reported/requested by them in the range, or resolved/provided by them in the range.
+        faults = (FaultReport.objects.filter(
+            Q(reported_by=target, reported_at__date__gte=start, reported_at__date__lte=end)
+            | Q(resolved_by=target, resolved_at__date__gte=start, resolved_at__date__lte=end))
+            .select_related('system_name', 'system_name__lab').distinct().order_by('reported_at'))
+        resources = (ResourceRequest.objects.filter(
+            Q(requested_by=target, requested_at__date__gte=start, requested_at__date__lte=end)
+            | Q(provided_by=target, provided_at__date__gte=start, provided_at__date__lte=end))
+            .select_related('system_name', 'system_name__lab').distinct().order_by('requested_at'))
+
+        def involvement(made_by_id, handled_by_id):
+            parts = (['reported'] if made_by_id == target.id else []) + (['handled'] if handled_by_id == target.id else [])
+            return ' & '.join(parts)
+
         fault_rows = [{
             'fault_id': f.fault_id, 'reported_at': f.reported_at.isoformat(), 'system_name': f.system_name.host_name or '',
             'lab_name': f.system_name.lab.lab_name if f.system_name.lab else '', 'fault_type': f.fault_type,
             'risk_factor': f.risk_factor, 'status': f.status, 'description': f.description,
+            'involvement': involvement(f.reported_by_id, f.resolved_by_id),
         } for f in faults]
         resource_rows = [{
             'resource_id': r.resource_id, 'requested_at': r.requested_at.isoformat(), 'system_name': r.system_name.host_name or '',
             'lab_name': r.system_name.lab.lab_name if r.system_name.lab else '', 'resource_name': r.resource_name,
             'quantity': r.quantity, 'cost': float(r.cost), 'status': r.status,
-            'description': r.description,
+            'description': r.description, 'involvement': involvement(r.requested_by_id, r.provided_by_id),
         } for r in resources]
         return Response({
             'user': {'id': target.id, 'username': target.username, 'role': target.role},
@@ -1903,7 +2068,10 @@ class MaintenanceSummaryView(ScopedAPIView):
 
 
 class ReplacementCostReportView(ScopedAPIView):
-    """Replacement requests raised by lab assistants, by department (building), with costs.
+    """Lab resource requests and staff equipment, by department (building), with costs.
+
+    Every lab request counts, whoever raised it and whatever their role is now (filtering on the
+    requester's current role made past spending vanish when someone's role changed).
 
     Equipment for staff belongs to no building and forms its own group. Totals
     count what was supplied; an open or refused request shows its approximate cost only.
@@ -1913,7 +2081,7 @@ class ReplacementCostReportView(ScopedAPIView):
     def get(self, request):
         start, end = _parse_range(request.GET)
         qs = (
-            ResourceRequest.objects.filter(requested_by__role=ASSISTANT)
+            ResourceRequest.objects.all()
             .select_related('system_name', 'system_name__lab', 'system_name__lab__layout_item',
                             'system_name__lab__layout_item__parent', 'system_name__lab__layout_item__parent__parent',
                             'requested_by')
@@ -1931,7 +2099,7 @@ class ReplacementCostReportView(ScopedAPIView):
         def add(name, supplied, cost, item):
             d = departments.setdefault(name, {'department': name, 'items': [], 'subtotal': 0.0, 'items_without_cost': 0})
             line_total = float(cost * item['quantity'])
-            d['items'].append({**item, 'unit_cost': float(cost), 'line_total': line_total})
+            d['items'].append({**item, 'unit_cost': float(cost), 'line_total': line_total, 'supplied': supplied})
             if supplied:
                 d['subtotal'] = round(d['subtotal'] + line_total, 2)
             d['items_without_cost'] += not cost
@@ -2148,10 +2316,18 @@ class RemoteActionView(ScopedAPIView):
         ready = [s for s in systems if s.id not in reasons]
         skipped = [{'hostname': s.host_name, 'reason': reasons[s.id]} for s in systems if s.id in reasons]
         if not ready:
-            return Response({'detail': 'None of these computers can take an action right now.', 'skipped': skipped}, status=400)
+            why = '; '.join(f"{s['hostname']}: {s['reason']}" for s in skipped[:5]) + (' …' if len(skipped) > 5 else '')
+            return Response({'detail': f'None of these computers can take an action right now ({why}).', 'skipped': skipped}, status=400)
         commands = remote.queue(ready, data['action'], data['message'], request.user)
         logger.info('remote.action user=%s action=%s machines=%d batch=%s', request.user.username, data['action'], len(ready), commands[0].batch)
         return Response({'queued': len(ready), 'skipped': skipped}, status=status.HTTP_201_CREATED)
+
+
+def _cancel_waiting_actions(reason, **filters):
+    """Mark remote actions that have not reached a computer yet as failed, so they are never delivered."""
+    from monitoring.models import RemoteCommand
+    return RemoteCommand.objects.filter(status=RemoteCommand.PENDING, **filters).update(
+        status=RemoteCommand.FAILED, finished_at=timezone.now(), detail=reason)
 
 
 class AgentResetView(ScopedAPIView):
@@ -2161,6 +2337,8 @@ class AgentResetView(ScopedAPIView):
     def post(self, request):
         hostname = _device_hostname(_device_item(self.scope, _int_or_none(request.data.get('item_id'))))
         deleted, _ = AgentCredential.objects.filter(hostname_key=hostname.lower()).delete()
+        # Actions queued for the old agent must not reach whatever enrols next under this name.
+        _cancel_waiting_actions(hostname_key=hostname.lower(), reason='Cancelled: the agent was reset.')
         logger.info('agent.reset hostname=%s by=%s', hostname, request.user.username)
         cache.delete(MONITORING_CACHE_KEY)
         return Response({'reset': bool(deleted)})
@@ -2180,6 +2358,13 @@ class MonitoringHistoryView(ScopedAPIView):
             return Response({'detail': 'No hostname found for this item.'}, status=404)
         history = list(reversed(list(SystemInfo.objects.filter(hostname__iexact=hostname).order_by('-timestamp', '-id')[:limit])))
         return Response({'item_id': item.id, 'hostname': hostname, 'history': SystemInfoSerializer(history, many=True).data})
+
+
+def _localise(snapshots):
+    """Snapshot timestamps in local time, so days start at local midnight (they were UTC days)."""
+    for s in snapshots:
+        s['timestamp'] = timezone.localtime(s['timestamp'])
+    return snapshots
 
 
 class UptimeMonthlyView(ScopedAPIView):
@@ -2203,14 +2388,16 @@ class UptimeMonthlyView(ScopedAPIView):
             SystemInfo.objects.filter(hostname__iexact=hostname, timestamp__gte=cutoff, uptime_seconds__isnull=False)
             .order_by('timestamp').values('timestamp', 'boot_time', 'uptime_seconds')
         )
+        _localise(snapshots)
         day_snapshots = defaultdict(list)
         for snap in snapshots:
             day_snapshots[snap['timestamp'].strftime('%Y-%m-%d')].append(snap)
         daily_uptime = {}
         for day_key, snaps in day_snapshots.items():
             sessions = defaultdict(list)
+            boot_keys = _boot_keys(snaps)
             for s in snaps:
-                sessions[s['boot_time']].append(s['uptime_seconds'])
+                sessions[boot_keys.get(s['boot_time'])].append(s['uptime_seconds'])
             day_start_epoch = datetime.strptime(day_key, '%Y-%m-%d').replace(tzinfo=snaps[0]['timestamp'].tzinfo).timestamp()
             total_seconds = 0.0
             for boot_time, uptime_list in sessions.items():
@@ -2218,7 +2405,7 @@ class UptimeMonthlyView(ScopedAPIView):
                     total_seconds += max(uptime_list)
                 else:
                     total_seconds += max(uptime_list) - min(uptime_list)
-            hours = round(total_seconds / 3600.0, 2)
+            hours = round(min(total_seconds, 86400) / 3600.0, 2)
             if hours > 0:
                 daily_uptime[day_key] = hours
         month_data = defaultdict(list)
@@ -2260,6 +2447,7 @@ class AnalyticsYearlyView(ScopedAPIView):
             SystemInfo.objects.filter(hostname__iexact=hostname, timestamp__gte=timezone.now() - timedelta(days=365 * 3))
             .order_by('-timestamp')[:50000].values('timestamp', 'boot_time')
         )
+        _localise(snapshots)
         yearly = defaultdict(lambda: defaultdict(list))
         for snap in snapshots:
             yearly[snap['timestamp'].year][snap['timestamp'].strftime('%Y-%m-%d')].append(snap)
@@ -2289,6 +2477,7 @@ class AnalyticsMonthlyView(ScopedAPIView):
         if year is None or not 2000 <= year <= 2100:
             return Response({'detail': 'Invalid year'}, status=400)
         snapshots = list(SystemInfo.objects.filter(hostname__iexact=hostname, timestamp__year=year).values('timestamp', 'boot_time'))
+        _localise(snapshots)
         monthly = defaultdict(lambda: defaultdict(list))
         for snap in snapshots:
             monthly[snap['timestamp'].month][snap['timestamp'].strftime('%Y-%m-%d')].append(snap)
@@ -2325,6 +2514,7 @@ class AnalyticsDailyView(ScopedAPIView):
             return Response({'detail': 'Invalid year or month'}, status=400)
         snapshots = list(SystemInfo.objects.filter(hostname__iexact=hostname, timestamp__year=year, timestamp__month=month)
                          .values('timestamp', 'boot_time'))
+        _localise(snapshots)
         daily = defaultdict(list)
         for snap in snapshots:
             daily[snap['timestamp'].day].append(snap)
@@ -2336,7 +2526,7 @@ class AnalyticsDailyView(ScopedAPIView):
                 day_start = datetime(year, month, day, tzinfo=snaps[0]['timestamp'].tzinfo).timestamp()
                 hours = _calculate_daily_uptime(snaps, day_start) / 3600.0
             results.append({'day': day, 'date': f'{year}-{month:02d}-{day:02d}', 'total_hours': round(hours, 2),
-                            'active': bool(snaps), 'boot_sessions': len({s['boot_time'] for s in snaps})})
+                            'active': bool(snaps), 'boot_sessions': len(set(_boot_keys(snaps).values())) or (1 if snaps else 0)})
         return Response({'item_id': int(request.GET['item_id']), 'hostname': hostname, 'year': year, 'month': month, 'days': results})
 
 
@@ -2358,6 +2548,7 @@ class AnalyticsIntradayView(ScopedAPIView):
             return Response({'detail': 'Invalid date format'}, status=400)
         snapshots = list(SystemInfo.objects.filter(hostname__iexact=hostname, timestamp__date=dt.date())
                          .order_by('timestamp').values('timestamp', 'boot_time'))
+        _localise(snapshots)
         return Response({'item_id': int(request.GET['item_id']), 'hostname': hostname, 'date': date_str,
                          'timeline': intraday_blocks(snapshots)})
 
@@ -2373,7 +2564,11 @@ class MonitoringConfigView(ScopedAPIView):
         ser = MonitoringConfigSerializer(config, data=request.data, partial=True)
         if not ser.is_valid():
             return Response(ser.errors, status=400)
+        switching_off = config.remote_actions_enabled and ser.validated_data.get('remote_actions_enabled') is False
         ser.save()
+        if switching_off:
+            # "Off" also stops actions still waiting (switching back on must not release them).
+            _cancel_waiting_actions(reason='Cancelled: remote actions were switched off.')
         return Response(MonitoringConfigSerializer(config).data)
 
 
@@ -2394,6 +2589,117 @@ class AssignmentError(ValueError):
     pass
 
 
+def _password_problem(password, user=None):
+    """First reason Django's password rules (settings.AUTH_PASSWORD_VALIDATORS) refuse it, or None."""
+    from django.contrib.auth.password_validation import validate_password
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    if not password:
+        return 'Password is required.'
+    try:
+        validate_password(password, user)
+    except DjangoValidationError as e:
+        return e.messages[0]
+    return None
+
+
+USERNAME_MAX = User._meta.get_field('username').max_length
+EMAIL_MAX = User._meta.get_field('email').max_length
+
+
+def _username_problem(username, exclude_pk=None):
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    if len(username) < 3:
+        return 'Username must be at least 3 characters.'
+    if len(username) > USERNAME_MAX:
+        return f'Username must be at most {USERNAME_MAX} characters.'
+    try:
+        User.username_validator(username)
+    except DjangoValidationError:
+        return 'Use only letters, numbers and @ . + - _ (no spaces).'
+    if User.objects.filter(username__iexact=username).exclude(pk=exclude_pk).exists():
+        return 'This username is already taken.'
+    return None
+
+
+def _email_problem(email, exclude_pk=None):
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from django.core.validators import validate_email
+    if not email:
+        return 'Email is required.'
+    if len(email) > EMAIL_MAX:
+        return f'Email must be at most {EMAIL_MAX} characters.'
+    try:
+        validate_email(email)
+    except DjangoValidationError:
+        return 'Enter a valid email address.'
+    if User.objects.filter(email__iexact=email).exclude(pk=exclude_pk).exists():
+        return 'An account with this email already exists.'
+    return None
+
+
+def _last_admin_problem(user):
+    """Why this account must keep its Administrator role and stay, or None."""
+    admins = User.objects.filter(role=Role.ADMINISTRATOR, is_active=True).exclude(pk=user.pk)
+    if user.role == Role.ADMINISTRATOR and not admins.exists():
+        return 'This is the only administrator. Make someone else an administrator first.'
+    supers = User.objects.filter(is_superuser=True, is_active=True).exclude(pk=user.pk)
+    if user.is_superuser and not supers.exists():
+        return 'This is the only superuser. Create another superuser first.'
+    return None
+
+
+def _end_assignments(user):
+    """Stop a person's lab duties from today, keeping the history of past ones. Returns how many changed."""
+    today = timezone.now().date()
+    yesterday = today - timedelta(days=1)
+    mine = LabAssignment.objects.filter(user=user)
+    future = mine.filter(start_date__gt=today)
+    current = mine.filter(Q(start_date__isnull=True) | Q(start_date__lte=today)).filter(
+        Q(end_date__isnull=True) | Q(end_date__gte=today))
+    changed = future.count() + current.count()
+    future.delete()
+    # Started today (or made today without a start): nothing to keep. Earlier: it ends yesterday,
+    # so the record of who held the lab stays.
+    current.filter(Q(start_date=today) | Q(start_date__isnull=True, assigned_at__date__gte=today)).delete()
+    current.update(end_date=yesterday)
+    for lab in user.instructor_labs.all():
+        lab.instructors.remove(user)
+    for lab in user.assistant_labs.all():
+        lab.assistants.remove(user)
+    return changed
+
+
+def _remove_account(user):
+    """Delete an account without erasing the work it is part of.
+
+    Faults, requests, ratings and maintenance checks belong to the labs' history and to other
+    people's records, so an account that has any is closed instead: it can no longer sign in, its
+    e-mail and password are removed and it leaves every list, but its name stays on that history.
+    """
+    from monitoring.models import RemoteCommand
+
+    _end_assignments(user)
+    Notification.objects.filter(recipient=user).delete()
+    has_history = (
+        FaultReport.objects.filter(Q(reported_by=user) | Q(resolved_by=user)).exists()
+        or ResolutionFeedback.objects.filter(Q(staff=user) | Q(rated_by=user)).exists()
+        or ResourceRequest.objects.filter(Q(requested_by=user) | Q(provided_by=user) | Q(forwarded_by=user)).exists()
+        or EquipmentRequest.objects.filter(requested_by=user).exists()
+        or MaintenanceVisit.objects.filter(performed_by=user).exists()
+        or LabAssignment.objects.filter(user=user).exists()
+        or RemoteCommand.objects.filter(requested_by=user).exists()
+    )
+    if not has_history:
+        user.delete()
+        return
+    user.is_active = False
+    user.role = Role.NO_ROLES
+    user.is_staff = user.is_superuser = user.can_run_actions = False
+    user.email = f'deleted-{user.pk}@deleted.invalid'
+    user.set_unusable_password()
+    user.save()
+
+
 def _create_assignment(*, lab, user, role_type, start_date, end_date, assigned_by):
     """Create one LabAssignment after the role, date and limit checks. Raises AssignmentError."""
     expected_role = INCHARGE if role_type == LabAssignment.ROLE_INCHARGE else ASSISTANT
@@ -2401,6 +2707,11 @@ def _create_assignment(*, lab, user, role_type, start_date, end_date, assigned_b
         raise AssignmentError(f'User must have the "{expected_role}" role to be assigned as {role_type}.')
     if start_date and end_date and end_date < start_date:
         raise AssignmentError('end_date must not be before start_date.')
+    today = timezone.now().date()
+    if end_date and end_date < today:
+        raise AssignmentError('"Until" is in the past, so the assignment would never be active.')
+    # Without a start the assignment counts from today, not from forever (scores would charge past checks).
+    start_date = start_date or today
     locked = PrivilegesConfig.objects.select_for_update().filter(pk=PrivilegesConfig.get_config().pk).first()
     config = locked or PrivilegesConfig.get_config()
     effective_start = start_date or timezone.now().date()
@@ -2434,7 +2745,7 @@ class UserListView(ScopedAPIView):
 
     def get(self, request):
         role = request.GET.get('role', '').strip()
-        base_qs = User.objects.prefetch_related('lab_assignments__lab').order_by('username')
+        base_qs = User.objects.filter(is_active=True).prefetch_related('lab_assignments__lab').order_by('username')
         if role:
             users = base_qs.filter(role=role)
             return Response(UserSerializer(users, many=True).data)
@@ -2451,30 +2762,20 @@ class AdminCreateUserView(ScopedAPIView):
     roles = ADMIN_ONLY
 
     def post(self, request):
-        from django.core.exceptions import ValidationError as DjangoValidationError
-        from django.core.validators import validate_email
-
         username = _as_str(request.data.get('username', ''))
         email = _as_str(request.data.get('email', '')).lower()
         password = request.data.get('password', '') or ''
         role = request.data.get('role', Role.NO_ROLES)
         errors = {}
-        if not username or len(username) < 3:
-            errors['username'] = 'Username must be at least 3 characters.'
-        elif User.objects.filter(username__iexact=username).exists():
-            errors['username'] = 'This username is already taken.'
-        if not email:
-            errors['email'] = 'Email is required.'
-        else:
-            try:
-                validate_email(email)
-            except DjangoValidationError:
-                errors['email'] = 'Enter a valid email address.'
-            else:
-                if User.objects.filter(email__iexact=email).exists():
-                    errors['email'] = 'An account with this email already exists.'
-        if len(password) < 8:
-            errors['password'] = 'Password must be at least 8 characters.'
+        problem = _username_problem(username)
+        if problem:
+            errors['username'] = problem
+        problem = _email_problem(email)
+        if problem:
+            errors['email'] = problem
+        problem = _password_problem(password, User(username=username, email=email))
+        if problem:
+            errors['password'] = problem
         if role not in Role.values:
             errors['role'] = 'Invalid role.'
         assignments_in = request.data.get('assignments') or []
@@ -2508,38 +2809,46 @@ class UserDetailView(ScopedAPIView):
     roles = ADMIN_ONLY
 
     def patch(self, request, pk):
-        user = Scope.get_or_404(User.objects.all(), pk=pk)
+        user = Scope.get_or_404(User.objects.filter(is_active=True), pk=pk)
+        if user.is_superuser and not request.user.is_superuser:
+            return Response({'detail': 'Only a superuser can change a superuser account.'}, status=403)
         old_role = user.role
+        if 'email' in request.data:
+            problem = _email_problem(_as_str(request.data.get('email', '')).lower(), exclude_pk=user.pk)
+            if problem:
+                return Response({'email': problem}, status=400)
         ser = UserUpdateSerializer(user, data=request.data, partial=True)
         if not ser.is_valid():
             return Response(ser.errors, status=400)
-        if user.pk == request.user.pk and ser.validated_data.get('role', old_role) != old_role:
+        new_role = ser.validated_data.get('role', old_role)
+        if user.pk == request.user.pk and new_role != old_role:
             return Response({'detail': 'You cannot change your own role.'}, status=400)
+        if old_role == Role.ADMINISTRATOR and new_role != old_role:
+            problem = _last_admin_problem(user)
+            if problem:
+                return Response({'detail': problem}, status=400)
         revoked = 0
         with transaction.atomic():
             ser.save()
             if old_role != user.role and old_role in LAB_STAFF:
-                revoked = LabAssignment.objects.filter(user=user).count()
-                LabAssignment.objects.filter(user=user).delete()
-                for lab in user.instructor_labs.all():
-                    lab.instructors.remove(user)
-                for lab in user.assistant_labs.all():
-                    lab.assistants.remove(user)
+                revoked = _end_assignments(user)
         _bust_user_list_cache()
         data = UserSerializer(user).data
         data['revoked_assignments'] = revoked
         return Response(data)
 
     def delete(self, request, pk):
-        user = Scope.get_or_404(User.objects.all(), pk=pk)
+        user = Scope.get_or_404(User.objects.filter(is_active=True), pk=pk)
         if user.pk == request.user.pk:
             return Response({'detail': 'You cannot delete your own account.'}, status=400)
         if user.is_superuser and not request.user.is_superuser:
             return Response({'detail': 'Only a superuser can delete another superuser.'}, status=403)
+        problem = _last_admin_problem(user)
+        if problem:
+            return Response({'detail': problem}, status=400)
         username = user.username
         with transaction.atomic():
-            LabAssignment.objects.filter(user=user).delete()
-            user.delete()
+            _remove_account(user)
         _bust_user_list_cache()
         return Response({'detail': f'User "{username}" deleted.'})
 
@@ -2551,8 +2860,8 @@ class UserPrivilegesStatsView(ScopedAPIView):
         active = LabAssignment.active_qs()
         config = PrivilegesConfig.get_config()
         return Response({
-            'total_users': User.objects.count(),
-            'unassigned_users': User.objects.filter(role=Role.NO_ROLES).count(),
+            'total_users': User.objects.filter(is_active=True).count(),
+            'unassigned_users': User.objects.filter(role=Role.NO_ROLES, is_active=True).count(),
             'total_labs': Lab.objects.count(),
             'labs_without_instructor': Lab.objects.exclude(
                 id__in=active.filter(role_type=LabAssignment.ROLE_INCHARGE).values('lab_id')).count(),
@@ -2638,12 +2947,14 @@ class DeleteAccountView(ScopedAPIView):
         password = request.data.get('password') or request.data.get('current_password') or ''
         if not password or not user.check_password(password):
             return Response({'detail': 'Enter your current password to delete your account.'}, status=400)
+        problem = _last_admin_problem(user)
+        if problem:
+            return Response({'detail': problem}, status=400)
         with transaction.atomic():
-            LabAssignment.objects.filter(user=user).delete()
-            _bust_user_list_cache()
             logout(request)
-            user.delete()
-        return Response({'detail': 'Account permanently deleted.'})
+            _remove_account(user)
+        _bust_user_list_cache()
+        return Response({'detail': 'Account deleted.'})
 
 
 class ProfileUpdateView(ScopedAPIView):
@@ -2652,8 +2963,6 @@ class ProfileUpdateView(ScopedAPIView):
 
     def post(self, request):
         from django.contrib.auth import update_session_auth_hash
-        from django.core.exceptions import ValidationError as DjangoValidationError
-        from django.core.validators import validate_email
 
         user = request.user
         action = _as_str(request.data.get('action', ''))
@@ -2661,22 +2970,19 @@ class ProfileUpdateView(ScopedAPIView):
         if not user.check_password(request.data.get('current_password', '')):
             return Response({'current_password': 'Current password is incorrect.'}, status=400)
         if action == 'change_username':
-            if len(new_value) < 3:
-                return Response({'new_value': 'Username must be at least 3 characters.'}, status=400)
-            if User.objects.filter(username__iexact=new_value).exclude(pk=user.pk).exists():
-                return Response({'new_value': 'This username is already taken.'}, status=400)
+            problem = _username_problem(new_value, exclude_pk=user.pk)
+            if problem:
+                return Response({'new_value': problem}, status=400)
             user.username = new_value
         elif action == 'change_email':
-            try:
-                validate_email(new_value)
-            except DjangoValidationError:
-                return Response({'new_value': 'Enter a valid email address.'}, status=400)
-            if User.objects.filter(email__iexact=new_value).exclude(pk=user.pk).exists():
-                return Response({'new_value': 'An account with this email already exists.'}, status=400)
+            problem = _email_problem(new_value.lower(), exclude_pk=user.pk)
+            if problem:
+                return Response({'new_value': problem}, status=400)
             user.email = new_value.lower()
         elif action == 'change_password':
-            if len(new_value) < 8:
-                return Response({'new_value': 'Password must be at least 8 characters.'}, status=400)
+            problem = _password_problem(new_value, user)
+            if problem:
+                return Response({'new_value': problem}, status=400)
             user.set_password(new_value)
         else:
             return Response({'detail': 'Invalid action.'}, status=400)

@@ -79,3 +79,27 @@ export function byPlacement<T extends { x: number; y: number; name: string }>(a:
   const rb = Math.round(b.y / ROW_BAND);
   return ra - rb || a.x - b.x || a.name.localeCompare(b.name, undefined, { numeric: true });
 }
+
+const ORDINALS = ['ground', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+  'eleventh', 'twelfth'];
+
+/** Storey number from a floor's name ("Ground", "First Floor", "Floor 3", "2nd", "Basement", "B2"); null if unknown. */
+export function floorLevel(name: string): number | null {
+  const n = name.trim().toLowerCase();
+  const basement = n.match(/^(?:b|basement|lower ground)\s*-?\s*(\d+)?\b/);
+  if (basement) return -(Number(basement[1] ?? 1) || 1);
+  if (/\b(ground|g)\b/.test(n) || /^gf\b/.test(n)) return 0;
+  const word = ORDINALS.findIndex((w) => new RegExp(`\\b${w}\\b`).test(n));
+  if (word >= 0) return word;
+  const digits = n.match(/-?\d+/);
+  return digits ? Number(digits[0]) : null;
+}
+
+/** Bottom floor first; floors whose name gives no storey keep name order after the known ones. */
+export function byFloorLevel(a: { name: string }, b: { name: string }): number {
+  const la = floorLevel(a.name), lb = floorLevel(b.name);
+  if (la != null && lb != null && la !== lb) return la - lb;
+  if (la != null && lb == null) return -1;
+  if (la == null && lb != null) return 1;
+  return a.name.localeCompare(b.name, undefined, { numeric: true });
+}

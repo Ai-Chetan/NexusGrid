@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 from datetime import timedelta
@@ -15,7 +16,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from . import activity, release, remote
 from .models import AgentCredential, RemoteCommand, SystemInfo, SystemCurrent
-from system_layout.models import MonitoringConfig, System, LayoutItem, SYSTEM_TYPES
+from system_layout.models import MonitoringConfig, System, LayoutItem, SYSTEM_TYPES, set_reported_status
 
 logger = logging.getLogger(__name__)
 
@@ -276,12 +277,14 @@ def ingest_system_info(request):
                 return None
 
         def as_float(value):
+            # "nan" and "inf" parse as floats but cannot be stored and shown (they broke the Machines page).
             try:
                 if value in (None, ''):
                     return None
-                return float(value)
-            except (TypeError, ValueError):
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
                 return None
+            return number if math.isfinite(number) and abs(number) < 1e15 else None
 
         def as_bool(value):
             if isinstance(value, bool):
@@ -307,6 +310,8 @@ def ingest_system_info(request):
         cache.set(_rate_limit_key, (cache.get(_rate_limit_key) or 0) + 1, 60)
             
         boot_time = as_float(data.get('boot_time'))
+        if boot_time is not None and not 0 < boot_time <= timezone.now().timestamp() + 300:
+            boot_time = None   # not a real boot time (in the future, or nonsense)
         today_uptime_seconds = as_float(data.get('today_uptime_seconds'))
         today_uptime_formatted = data.get('today_uptime_formatted')
         today_date = data.get('today_date')
@@ -400,9 +405,7 @@ def ingest_system_info(request):
         _bust_metrics_cache()
 
         # Auto-mark the matching System as active so the layout shows green
-        System.objects.filter(
-            Q(host_name__iexact=hostname) | Q(layout_item__name__iexact=hostname)
-        ).update(status='active')
+        set_reported_status([hostname], 'active')
 
         # Link or create System object for matching LayoutItem if unlinked
         unlinked_items = LayoutItem.objects.filter(name__iexact=hostname, item_type__in=SYSTEM_TYPES, system__isnull=True)
@@ -428,9 +431,7 @@ def ingest_system_info(request):
                 last_seen_at__lt=stale_cutoff,
                 health_state=SystemCurrent.STATE_ONLINE,
             ).exclude(hostname_key=hostname.lower()).update(health_state=SystemCurrent.STATE_OFFLINE)
-            System.objects.filter(
-                Q(host_name__in=stale_hostnames) | Q(layout_item__name__in=stale_hostnames)
-            ).update(status='inactive')
+            set_reported_status(stale_hostnames, 'inactive')
 
         # RAM alerts are evaluated at write time, not on GET reads (AUD-BUG-007).
         try:
@@ -483,9 +484,7 @@ def mark_system_offline(request):
         updated = SystemCurrent.objects.filter(hostname_key=hostname_key).update(
             health_state=SystemCurrent.STATE_OFFLINE,
         )
-        System.objects.filter(
-            Q(host_name__iexact=hostname) | Q(layout_item__name__iexact=hostname)
-        ).update(status='inactive')
+        set_reported_status([hostname], 'inactive')
         _bust_metrics_cache()
 
         return JsonResponse({
@@ -531,6 +530,37 @@ def download_script(request):
     }, json_dumps_params={'indent': 2})
 
 
+AGENT_PACKAGE_FILES = ('script.py', 'launcher.py', 'install_windows.py', 'install_monitoring.bat',
+                       'install_monitoring.sh', 'stop_monitoring.bat')
+
+
+def download_agent_package(request):
+    """Everything an installer needs, in one zip (single files could not make a working install)."""
+    denied = _download_gate(request)
+    if denied:
+        return denied
+    import io
+    import os
+    import zipfile
+
+    folder = os.path.dirname(__file__)
+    missing = [n for n in AGENT_PACKAGE_FILES if not os.path.exists(os.path.join(folder, n))]
+    if missing:
+        return JsonResponse({'error': f"Missing on the server: {', '.join(missing)}"}, status=404)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for name in AGENT_PACKAGE_FILES:
+            with open(os.path.join(folder, name), 'rb') as f:
+                data = f.read()
+            if name.endswith('.bat'):
+                # cmd.exe misreads batch files without CRLF line endings.
+                data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+            zf.writestr(f'nexusgrid-agent/{name}', data)
+    response = HttpResponse(buf.getvalue(), content_type='application/zip')
+    response['Content-Disposition'] = 'attachment; filename="nexusgrid-agent.zip"'
+    return response
+
+
 def download_windows_installer(request):
     """API endpoint for Windows monitoring agent details & installer."""
     denied = _download_gate(request)
@@ -558,7 +588,8 @@ def download_windows_installer(request):
         'installer_filename': 'install_monitoring.bat',
         'install_command': 'cmd /c install_monitoring.bat',
         'auto_start_mechanism': 'Windows Task Scheduler (runs as SYSTEM)',
-        'instructions': 'Copy the whole monitoring folder to the machine and run install_monitoring.bat as administrator.'
+        'package_url': f"{base_url}/api/agent/package.zip",
+        'instructions': 'Download package.zip, unzip it on the machine and run install_monitoring.bat as administrator.'
     }, json_dumps_params={'indent': 2})
 
 
@@ -587,7 +618,8 @@ def download_linux_installer(request):
         'installer_filename': 'install_monitoring.sh',
         'install_command': 'sudo bash install_monitoring.sh',
         'auto_start_mechanism': 'systemd service',
-        'instructions': 'Copy the whole monitoring folder to the machine and run: sudo bash install_monitoring.sh'
+        'package_url': f"{base_url}/api/agent/package.zip",
+        'instructions': 'Download package.zip, unzip it on the machine and run: sudo bash install_monitoring.sh'
     }, json_dumps_params={'indent': 2})
 
 

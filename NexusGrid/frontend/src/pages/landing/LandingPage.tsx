@@ -3,12 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle, Package, Map, Users, BarChart3,
   CheckCircle, ChevronLeft, ChevronRight, ArrowRight,
-  Mail, Phone, MapPin, Clock, Star, Activity, Network,
+  Mail, Phone, Clock, Star, Activity, Network,
   Cpu, Layers, Bell, Lock, Globe, TrendingUp, X, Menu,
   Send, Github, Twitter, Linkedin, Sun, Moon,
 } from 'lucide-react';
 import { useTheme } from '@/hooks/useTheme';
-import { contactApi } from '@/lib/apiClient';
+import { apiError, contactApi } from '@/lib/apiClient';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Feature {
@@ -38,7 +38,7 @@ const FEATURES: Feature[] = [
     points: [
       'Live CPU, RAM & Disk metrics',
       'Automatic agent-based data collection',
-      'Timeline history with anomaly detection',
+      'History charts and daily uptime per machine',
       'Multi-lab visibility from one dashboard',
     ],
   },
@@ -53,7 +53,7 @@ const FEATURES: Feature[] = [
       'Structured fault categorisation (HW/SW/Net)',
       'Priority assignment & status workflow',
       'Resolution notes & closure confirmation',
-      'SMS / email alert integrations',
+      'In-app notifications for every change',
     ],
   },
   {
@@ -65,8 +65,8 @@ const FEATURES: Feature[] = [
     bg: 'from-emerald-50 to-white',
     points: [
       'Request submission & approval workflow',
-      'Inventory tracking per lab',
-      'Provision & return lifecycle',
+      'Unit and total costs on every request',
+      'Staff equipment requests sent to management',
       'Usage analytics over time',
     ],
   },
@@ -95,14 +95,14 @@ const FEATURES: Feature[] = [
       'Three built-in roles out of the box',
       'Scoped access per lab or system',
       'Audit log for sensitive actions',
-      'JWT token authentication',
+      'Session sign-in with CSRF protection',
     ],
   },
   {
     icon: BarChart3,
     title: 'Analytics & Reports',
     description:
-      'Generate PDF/CSV reports on faults, uptime, resource utilisation, and more. Scheduled or on-demand — the data is always at your fingertips.',
+      'Generate PDF/CSV reports on faults, uptime, resource utilisation, and more. On demand, whenever you need them.',
     color: 'text-cyan-600',
     bg: 'from-cyan-50 to-white',
     points: [
@@ -143,7 +143,7 @@ const ADVANTAGES: Advantage[] = [
     icon: Lock,
     title: 'Secure by Design',
     description:
-      'JWT authentication, CSRF protection, role-scoped APIs and full audit trails ensure data is always protected.',
+      'Session sign-in, CSRF protection, role-scoped APIs and a log of every remote action keep data protected.',
   },
   {
     icon: Globe,
@@ -170,7 +170,7 @@ const COMPARISONS = [
   { label: 'Interactive lab floor plan', nexus: true, others: false },
   { label: 'Integrated fault tracking', nexus: true, others: false },
   { label: 'Resource request workflow', nexus: true, others: false },
-  { label: 'Role-based access for 5 roles', nexus: true, others: false },
+  { label: 'Role-based access for 3 roles', nexus: true, others: false },
   { label: 'Auto agent-based data collection', nexus: true, others: false },
   { label: 'Multi-lab / multi-campus support', nexus: true, others: true },
   { label: 'PDF & CSV report export', nexus: true, others: true },
@@ -201,13 +201,6 @@ const CONTACT_INFO_CARDS: Array<{
   color: string;
   bg: string;
 }> = [
-  {
-    icon: MapPin,
-    label: 'Address',
-    value: 'No Physical Address Available',
-    color: 'text-rose-400',
-    bg: 'bg-rose-500/10',
-  },
   {
     icon: Mail,
     label: 'Email',
@@ -240,6 +233,13 @@ function Navbar({ onNav }: { onNav: (id: string) => void }) {
       window.removeEventListener('resize', handler);
     };
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
 
   return (
     <header
@@ -325,6 +325,8 @@ function Navbar({ onNav }: { onNav: (id: string) => void }) {
                 : 'text-slate-800 dark:text-white/90 hover:text-slate-900 dark:hover:text-white'
             }`}
             onClick={() => setOpen((v) => !v)}
+            aria-label={open ? 'Close menu' : 'Open menu'}
+            aria-expanded={open}
           >
             {open ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
@@ -364,8 +366,10 @@ function Hero({ onNav }: { onNav: (id: string) => void }) {
                         bg-gradient-to-br from-white via-slate-50 to-brand-50
                         dark:from-slate-950 dark:via-slate-900 dark:to-slate-900">
       {/* Background video */}
+      {/* Scaled from the top-left so the stock footage's corner watermark falls outside the frame.
+          Replace with a licensed or own recording before public use. */}
       <video
-        className="absolute inset-0 w-full h-full object-cover"
+        className="absolute inset-0 w-full h-full object-cover origin-top-left scale-[1.12]"
         autoPlay
         loop
         muted
@@ -451,16 +455,22 @@ function FeaturesCarousel() {
     }, 5000);
   };
 
+  // Separate from the rotation timer: clearing that one on pause used to cancel the resume too.
+  const resumeRef = useRef<number | undefined>(undefined);
+
   useEffect(() => {
     if (autoplay) startTimer();
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
   }, [autoplay]);
 
+  useEffect(() => () => window.clearTimeout(resumeRef.current), []);
+
   const go = (idx: number) => {
     setCurrent(idx);
     setAutoplay(false);
     if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = window.setTimeout(() => setAutoplay(true), 8000);
+    window.clearTimeout(resumeRef.current);
+    resumeRef.current = window.setTimeout(() => setAutoplay(true), 8000);
   };
 
   const prev = () => go((current - 1 + FEATURES.length) % FEATURES.length);
@@ -490,6 +500,8 @@ function FeaturesCarousel() {
               <button
                 key={i}
                 onClick={() => go(i)}
+                aria-label={feat.title}
+                aria-pressed={i === current}
                 className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all ${
                   i === current
                     ? 'bg-brand-600 text-white shadow-lg shadow-brand-600/30'
@@ -563,6 +575,7 @@ function FeaturesCarousel() {
           {/* Prev / Next */}
           <button
             onClick={prev}
+            aria-label="Previous feature"
             className="absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white dark:bg-slate-800
                        border border-slate-200 dark:border-slate-700 items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700
                        transition-colors shadow-lg hidden lg:flex"
@@ -571,6 +584,7 @@ function FeaturesCarousel() {
           </button>
           <button
             onClick={next}
+            aria-label="Next feature"
             className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white dark:bg-slate-800
                        border border-slate-200 dark:border-slate-700 items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700
                        transition-colors shadow-lg hidden lg:flex"
@@ -585,6 +599,8 @@ function FeaturesCarousel() {
             <button
               key={i}
               onClick={() => go(i)}
+              aria-label={`Show feature ${i + 1} of ${FEATURES.length}`}
+              aria-current={i === current}
               className={`h-1.5 rounded-full transition-all ${
                 i === current ? 'w-8 bg-brand-500' : 'w-2 bg-slate-300 dark:bg-slate-600 hover:bg-slate-400 dark:hover:bg-slate-500'
               }`}
@@ -691,7 +707,8 @@ function WhyNexusGrid() {
 function Contact() {
   const [form, setForm] = useState({ name: '', email: '', subject: '', message: '' });
   const [submitted, setSubmitted] = useState(false);
-  const [submitError, setSubmitError] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
@@ -699,14 +716,19 @@ function Contact() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sending) return;   // a double click sends one message
+    setSending(true);
+    setSubmitError(null);
     try {
       await contactApi.submit(form);
       setSubmitted(true);
       setTimeout(() => setSubmitted(false), 5000);
       setForm({ name: '', email: '', subject: '', message: '' });
-    } catch {
-      setSubmitError(true);
-      setTimeout(() => setSubmitError(false), 5000);
+    } catch (err) {
+      // Say what is wrong (a field, the hourly limit), not only "try again later".
+      setSubmitError(apiError(err, 'Could not send your message right now. Please try again later.'));
+    } finally {
+      setSending(false);
     }
   };
 
@@ -746,15 +768,16 @@ function Contact() {
               <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 bg-red-500/10 border border-red-500/30
                               rounded-xl text-red-400 text-sm">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                Could not send your message right now. Please try again later.
+                {submitError}
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-500 mb-1.5">Full Name *</label>
+                  <label htmlFor="contact-name" className="block text-xs font-medium text-slate-500 mb-1.5">Full Name *</label>
                   <input
+                    id="contact-name"
                     name="name"
                     value={form.name}
                     onChange={handleChange}
@@ -766,8 +789,9 @@ function Contact() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-500 mb-1.5">Email Address *</label>
+                  <label htmlFor="contact-email" className="block text-xs font-medium text-slate-500 mb-1.5">Email Address *</label>
                   <input
+                    id="contact-email"
                     name="email"
                     type="email"
                     value={form.email}
@@ -782,8 +806,9 @@ function Contact() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1.5">Subject</label>
+                <label htmlFor="contact-subject" className="block text-xs font-medium text-slate-500 mb-1.5">Topic (optional)</label>
                 <select
+                  id="contact-subject"
                   name="subject"
                   value={form.subject}
                   onChange={handleChange}
@@ -801,12 +826,14 @@ function Contact() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1.5">Message *</label>
+                <label htmlFor="contact-message" className="block text-xs font-medium text-slate-500 mb-1.5">Message *</label>
                 <textarea
+                  id="contact-message"
                   name="message"
                   value={form.message}
                   onChange={handleChange}
                   required
+                  maxLength={5000}
                   rows={5}
                   placeholder="Tell us about your organization and how we can help…"
                   className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl text-slate-900 dark:text-slate-100
@@ -817,12 +844,13 @@ function Contact() {
 
               <button
                 type="submit"
-                className="w-full flex items-center justify-center gap-2 py-3.5 bg-brand-600 hover:bg-brand-500
+                disabled={sending}
+                className="w-full flex items-center justify-center gap-2 py-3.5 bg-brand-600 hover:bg-brand-500 disabled:opacity-60
                            text-white font-semibold rounded-xl transition-all shadow-lg shadow-brand-600/30
                            hover:shadow-brand-500/40"
               >
                 <Send className="w-4 h-4" />
-                Send Message
+                {sending ? 'Sending…' : 'Send Message'}
               </button>
             </form>
           </div>
@@ -837,21 +865,23 @@ function Contact() {
                     <Icon className={`w-4 h-4 ${color}`} />
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-1">{label}</p>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-snug">{value}</p>
+                  {label === 'Email'
+                    ? <a href={`mailto:${value}`} className="text-xs text-brand-600 hover:underline break-all">{value}</a>
+                    : <p className="text-xs text-slate-700 dark:text-slate-300 leading-snug">{value}</p>}
                 </div>
               ))}
             </div>
 
-            {/* Embedded Map */}
-            <div className="flex-1 min-h-64 rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-lg">
-              <iframe
-                title="NexusGrid Location"
-src="https://www.openstreetmap.org/export/embed.html?bbox=166.6200%2C-77.8600%2C166.7200%2C-77.8300&layer=mapnik&marker=-77.8463%2C166.6682"                width="100%"
-                height="100%"
-                style={{ minHeight: '260px', border: 0 }}
-                loading="lazy"
-                allowFullScreen
-              />
+            {/* Support hours */}
+            <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-3">Support hours (IST)</p>
+              <ul className="space-y-1.5">
+                {SUPPORT_HOURS.map(({ day, time }) => (
+                  <li key={day} className="flex justify-between text-sm text-slate-700 dark:text-slate-300">
+                    <span>{day}</span><span className="text-slate-500">{time}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           </div>
         </div>

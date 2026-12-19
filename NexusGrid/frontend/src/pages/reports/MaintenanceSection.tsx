@@ -116,7 +116,7 @@ export default function MaintenanceSection() {
     ...(labId ? { lab_id: Number(labId) } : {}),
   }), [period, start, end, isAdmin, staffId, labId]);
 
-  const { data: summary, isLoading: summaryLoading } = useQuery<SummaryData>({
+  const { data: summary, isLoading: summaryLoading, isError: summaryError, refetch: refetchSummary } = useQuery<SummaryData>({
     queryKey: ['maintenance-summary', summaryParams],
     queryFn: () => reportsApi.maintenanceSummary(summaryParams).then((r) => r.data),
   });
@@ -220,7 +220,7 @@ export default function MaintenanceSection() {
       @media print{body{margin:12mm;}}
     </style></head><body>
       <h1>NexusGrid — Replacement Cost Report</h1>
-      <div class="meta">Replacement/resource requests raised by Lab Assistants, grouped by department.<br/>
+      <div class="meta">Lab resource requests and staff equipment, grouped by department. Totals count supplied items only.<br/>
         Range: ${esc(costs.start ?? 'beginning')} to ${esc(costs.end ?? 'today')} &nbsp;•&nbsp; Generated: ${esc(new Date(costs.generated_at).toLocaleString())}</div>
       ${sections}
       <div class="grand">Grand Total: ₹${costs.grand_total.toFixed(2)}</div>
@@ -238,10 +238,11 @@ export default function MaintenanceSection() {
     const money = (v: number | null) => (v == null ? '-' : v.toFixed(2));
     generatePdfReport({
       title: 'Replacement Cost Report',
-      subtitle: 'Requests raised by Lab Assistants, grouped by department',
+      subtitle: 'Lab resource requests and staff equipment, grouped by department',
       meta: [
         `Range: ${costs.start ?? 'beginning'} to ${costs.end ?? 'today'}`,
         `Grand Total: ₹${costs.grand_total.toFixed(2)}`,
+        'Totals count supplied items only (Fulfilled / Issued). Other lines show their approximate cost.',
       ],
       stats: [
         { label: 'Departments', value: String(costs.departments.length), color: 'violet' },
@@ -254,16 +255,18 @@ export default function MaintenanceSection() {
           { header: 'Date', key: 'date', width: 58 },
           { header: 'Part / Resource', key: 'name' },
           { header: 'Lab', key: 'lab', width: 85 },
-          { header: 'Requested By', key: 'by', width: 80 },
+          { header: 'Requested By', key: 'by', width: 72 },
+          { header: 'Status', key: 'status', width: 62 },
           { header: 'Qty', key: 'qty', align: 'right' as const, width: 32 },
           { header: 'Unit Cost', key: 'unit', align: 'right' as const, width: 55 },
           { header: 'Line Total', key: 'line', align: 'right' as const, width: 60 },
         ],
         rows: d.items.map((i) => ({
           date: i.requested_at.slice(0, 10), name: i.resource_name, lab: i.lab_name,
-          by: i.requested_by, qty: i.quantity, unit: money(i.unit_cost), line: money(i.line_total),
+          by: i.requested_by, status: i.status, qty: i.quantity, unit: money(i.unit_cost), line: money(i.line_total),
         })),
-        footer: { name: `Subtotal — ${d.department}`, line: d.subtotal.toFixed(2) },
+        wrap: true,
+        footer: { name: `Supplied subtotal — ${d.department}`, line: d.subtotal.toFixed(2) },
       })),
       fileName: `nexusgrid_replacement_costs_${start}_${end}.pdf`,
     });
@@ -402,7 +405,12 @@ export default function MaintenanceSection() {
                   <td className="py-2.5 px-4 text-violet-600 dark:text-violet-400">{r.resources_fulfilled}</td>
                 </tr>
               ))}
-              {!summaryLoading && !summary?.rows.length && (
+              {summaryError && (
+                <tr><td colSpan={5} className="py-8 text-center text-red-600">
+                  Could not load maintenance activity. <button type="button" className="underline font-medium" onClick={() => refetchSummary()}>Retry</button>
+                </td></tr>
+              )}
+              {!summaryLoading && !summaryError && !summary?.rows.length && (
                 <tr><td colSpan={5} className="py-8 text-center text-slate-400">No maintenance activity in this range.</td></tr>
               )}
             </tbody>

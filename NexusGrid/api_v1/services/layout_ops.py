@@ -19,6 +19,40 @@ class TreeError(ValueError):
     """Raised when a submitted tree is invalid; message is safe to show."""
 
 
+def host_key(name) -> str:
+    return str(name or '').strip().lower()
+
+
+def host_name_clash(new_names, scope, keep_out_ids=()) -> str | None:
+    """Why these device names cannot be used, or None.
+
+    A device name is the computer's host name, and telemetry, remote actions and agent tokens
+    are matched on it ignoring letter case, so two devices may never share one in any case.
+    ``new_names`` are the names being given; ``keep_out_ids`` are System ids whose current
+    name is being replaced in the same change (a swap of two names is allowed).
+    """
+    seen = {}
+    for name in new_names:
+        key = host_key(name)
+        if key in seen:
+            return f'Two devices cannot both be named "{name}".'
+        seen[key] = name
+    if not seen:
+        return None
+    taken = (System.objects.exclude(id__in=list(keep_out_ids))
+             .filter(host_name__iregex=r'^\s*(' + '|'.join(_re_escape(k) for k in seen) + r')\s*$')
+             .select_related('lab').first())
+    if taken is None:
+        return None
+    where = f' in {taken.lab.lab_name}' if scope.is_admin and taken.lab_id else ''
+    return f'A device named "{taken.host_name}" already exists{where}. Device names must be unique (letter case does not count).'
+
+
+def _re_escape(text):
+    import re
+    return re.escape(text)
+
+
 def _int(value, default=0):
     try:
         return int(value)
@@ -63,6 +97,17 @@ def validate_tree(parent, nodes, scope) -> int:
     walk(parent.item_type if parent else None, parent, nodes, 0)
     if count == 0:
         raise TreeError('Nothing to create.')
+    device_names = []
+
+    def collect(items):
+        for node in items:
+            if node.get('item_type') in SYSTEM_TYPES:
+                device_names.append(str(node.get('name') or '').strip())
+            collect(node.get('children') or [])
+    collect(nodes)
+    clash = host_name_clash(device_names, scope)
+    if clash:
+        raise TreeError(clash)
     return count
 
 

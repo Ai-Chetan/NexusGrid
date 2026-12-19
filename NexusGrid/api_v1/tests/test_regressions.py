@@ -120,9 +120,18 @@ class ContactFormTests(TestCase):
 
     @override_settings(CONTACT_FORM_ENABLED=True, ADMINS=[('Admin', 'admin@example.test')])
     def test_contact_sends_mail_when_enabled(self):
-        resp = APIClient().post('/api/v1/contact/', {'name': 'A', 'email': 'a@example.test', 'subject': 'Hi', 'message': 'Hello'}, format='json')
+        resp = APIClient().post('/api/v1/contact/', {'name': 'A', 'email': 'a@example.test', 'subject': 'demo', 'message': 'Hello'}, format='json')
         self.assertEqual(resp.status_code, 201)
         self.assertGreaterEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[-1].reply_to, ['a@example.test'])
+
+    @override_settings(CONTACT_FORM_ENABLED=True, ADMINS=[('Admin', 'admin@example.test')])
+    def test_contact_topic_is_optional_and_errors_name_the_field(self):
+        ok = APIClient().post('/api/v1/contact/', {'name': 'A', 'email': 'a@example.test', 'subject': '', 'message': 'Hello'}, format='json')
+        self.assertEqual(ok.status_code, 201)
+        bad = APIClient().post('/api/v1/contact/', {'name': 'A', 'email': 'not-an-email', 'subject': 'Hi', 'message': ''}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(set(bad.data), {'email', 'subject', 'message'})
 
 
 class StudentsMigrationTests(TransactionTestCase):

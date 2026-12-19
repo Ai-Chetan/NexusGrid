@@ -38,7 +38,8 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Internationalization
 LANGUAGE_CODE = 'en-us'
-TIME_ZONE = 'UTC'
+# Days ("today", daily uptime, reports) are cut in the labs' local time, not UTC.
+TIME_ZONE = env('TIME_ZONE', default='Asia/Kolkata')
 USE_I18N = True
 USE_TZ = True
 

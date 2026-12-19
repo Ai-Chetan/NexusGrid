@@ -1,4 +1,5 @@
 import { Suspense, lazy, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { BarChart3 } from 'lucide-react';
 import PageHeader from '@/components/common/PageHeader';
 import { useAbilities } from '@/lib/access';
@@ -26,7 +27,10 @@ export default function ReportsPage() {
       { id: 'oversight', label: 'My task sheet' },
       { id: 'performance', label: 'My performance' },
     ];
-  const [tab, setTab] = useState<Tab>(tabs[0].id);
+  // ?tab= opens a section directly (Home "Spent this month" goes to Staff & budget).
+  const [params] = useSearchParams();
+  const asked = params.get('tab');
+  const [tab, setTab] = useState<Tab>(tabs.find((t) => t.id === asked)?.id ?? tabs[0].id);
 
   return (
     <div className="space-y-5 animate-fade-in">

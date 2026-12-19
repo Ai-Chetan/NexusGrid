@@ -28,9 +28,11 @@ export function triggerDownload(blob: Blob, fileName: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  // Revoked a moment later: some browsers start the download after click() returns.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function downloadCsv(sections: string[], fileName: string): void {
-  triggerDownload(new Blob([sections.join('\n')], { type: 'text/csv;charset=utf-8;' }), fileName);
+  // The byte-order mark makes Excel read the file as UTF-8 (₹, —, °, names in other scripts).
+  triggerDownload(new Blob(['\uFEFF', sections.join('\n')], { type: 'text/csv;charset=utf-8;' }), fileName);
 }

@@ -75,9 +75,15 @@ def get_report_metrics(
             return cached
 
     # Cutoff for monthly trend charts (first of the month 6 months ago)
-    cutoff = (timezone.now() - timezone.timedelta(days=180)).replace(
-        day=1, hour=0, minute=0, second=0, microsecond=0
-    )
+    # With a date range, the trend covers that range (older ranges used to show empty charts).
+    if start_date_obj:
+        cutoff = timezone.make_aware(timezone.datetime(start_date_obj.year, start_date_obj.month, 1))
+    else:
+        anchor = timezone.make_aware(timezone.datetime.combine(end_date_obj, timezone.datetime.min.time())) \
+            if end_date_obj else timezone.now()
+        cutoff = timezone.localtime(anchor - timezone.timedelta(days=180)).replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        )
 
     if lab_ids is not None:
         system_qs   = System.objects.filter(lab_id__in=lab_ids)
@@ -174,7 +180,8 @@ def get_report_metrics(
     ]
 
     total_faults = sum(fault_by_status.values())
-    open_faults = fault_by_status.get('unaddressed', 0) + fault_by_status.get('in-progress', 0)
+    # Same meaning as Home and Issues: unaddressed, in progress or scheduled.
+    open_faults = sum(fault_by_status.get(s, 0) for s in ('unaddressed', 'in-progress', 'scheduled'))
     total_resources = sum(resource_by_status.values())
     pending_resources = resource_by_status.get('Pending', 0)
 

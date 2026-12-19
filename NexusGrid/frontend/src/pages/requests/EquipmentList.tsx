@@ -31,7 +31,7 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
 export default function EquipmentList() {
   const { isAdmin } = useAbilities();
   const qc = useQueryClient();
-  const { get, set } = useListParams({ status: 'all', sort: 'newest', search: '', page: '1' });
+  const { get, set, highlight: linkTo } = useListParams({ status: 'all', sort: 'newest', search: '', page: '1' });
   // Kept across pages and filters, so a list for the management can be put together step by step.
   const [selected, setSelected] = useState<Map<number, EquipmentRequest>>(new Map());
   const [statusRows, setStatusRows] = useState<EquipmentRequest[] | null>(null);
@@ -41,12 +41,12 @@ export default function EquipmentList() {
   const filters = { status: get('status'), sort: get('sort'), search: get('search') };
 
   const { data, isLoading, isError, refetch } = useQuery<EquipmentPage>({
-    queryKey: ['equipment', filters, page],
-    queryFn: ({ signal }) => equipmentApi.list({ ...filters, page, page_size: 20 }, signal).then((r) => r.data),
+    queryKey: ['equipment', filters, page, linkTo],
+    queryFn: ({ signal }) => equipmentApi.list({ ...filters, page, page_size: 20, highlight: linkTo }, signal).then((r) => r.data),
     placeholderData: (prev) => prev,
   });
   const rows = data?.results ?? [];
-  const highlight = useHighlight(data?.results.map((r) => r.id));
+  const highlight = useHighlight(data?.results.map((r) => r.id), 'highlight', data?.page);
   const cols = isAdmin ? COLS_ADMIN : COLS_STAFF;
   const picked = [...selected.values()];
   const allOnPage = rows.length > 0 && rows.every((r) => selected.has(r.id));

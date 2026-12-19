@@ -1,6 +1,8 @@
 # Presentation and proposal material, shared separately; not part of the source.
-/Documentation/NexusGrid Presentation Board Room*.pdf
-/Documentation/NexusGrid Presentation Board Room*.pptx
-/Documentation/NexusGrid-Brochure.pdf
-/Documentation/NexusGrid-Proposal-Draft.docx
-/Documentation/NexusGrid-Proposal-Draft.pdf
+/Documentation/*.pdf
+/Documentation/*.pptx
+/Documentation/*.docx
+/Documentation/*.md
+/Documentation/testing
+/Documentation/doc-assets
+/Documentation/presentation-screenshots

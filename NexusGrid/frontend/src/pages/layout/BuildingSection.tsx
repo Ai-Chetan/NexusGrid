@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { HEALTH_STYLE } from '@/components/common/viz';
 import type { LayoutChild, RoomSummary } from '@/types';
 import { plural } from './Tiles';
-import { byPlacement } from './itemMeta';
+import { byFloorLevel, byPlacement } from './itemMeta';
 import DeskMarks, { DeskLegend, HEALTH_EDGE } from './DeskMarks';
 
 function RoomCard({ r }: { r: RoomSummary }) {
@@ -39,7 +39,7 @@ function RoomCard({ r }: { r: RoomSummary }) {
 export default function BuildingSection({ floors, buildingName }: { floors: LayoutChild[]; buildingName: string }) {
   const navigate = useNavigate();
   // Top floor first, like looking at the building from outside.
-  const stacked = [...floors].sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
+  const stacked = [...floors].sort(byFloorLevel).reverse();
   return (
     <div className="card p-4 sm:p-8 overflow-x-auto">
       <div className="mx-auto max-w-6xl min-w-[560px]">

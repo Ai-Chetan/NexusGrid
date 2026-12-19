@@ -1,3 +1,5 @@
+import useSingleFlight from '@/hooks/useSingleFlight';
+import NumberInput from '@/components/common/NumberInput';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Forward, Package, Pencil, Trash2, Wrench } from 'lucide-react';
@@ -20,6 +22,7 @@ function EditOwnRequest({ request, onClose }: { request: ResourceRequest; onClos
   const [quantity, setQuantity] = useState(request.quantity);
   const [cost, setCost] = useState(Number(request.cost) ? request.cost : '');
   const [description, setDescription] = useState(request.description);
+  const once = useSingleFlight();
   const mutation = useMutation({
     mutationFn: () => resourcesApi.update(request.resource_id, { resource_name: name, quantity, cost: Number(cost), description }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['requests'] }); toast.success('Request updated'); onClose(); },
@@ -32,7 +35,7 @@ function EditOwnRequest({ request, onClose }: { request: ResourceRequest; onClos
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="label" htmlFor="own-qty">Quantity</label>
-            <input id="own-qty" type="number" min={1} className="input" value={quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} />
+            <NumberInput id="own-qty" min={1} max={100000} className="input" value={quantity} onChange={setQuantity} />
           </div>
           <div>
             <label className="label" htmlFor="own-cost">Approx. ₹ each</label>
@@ -42,7 +45,7 @@ function EditOwnRequest({ request, onClose }: { request: ResourceRequest; onClos
         <textarea className="input resize-none" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Why" />
         <div className="flex gap-2">
           <button className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
-          <button className="btn-primary flex-1" disabled={!name.trim() || !description.trim() || mutation.isPending} onClick={() => mutation.mutate()}>Save</button>
+          <button className="btn-primary flex-1" disabled={!name.trim() || !description.trim() || mutation.isPending} onClick={() => once(() => mutation.mutateAsync())}>Save</button>
         </div>
       </div>
     </Modal>
@@ -60,19 +63,19 @@ const COLS_INC = 'md:grid-cols-[minmax(0,1fr)_110px_120px_150px_96px]';
 export default function ResourceList({ queue }: { queue: 'issues' | 'admin' }) {
   const { isAdmin, isIncharge, canHandleRequests } = useAbilities();
   const qc = useQueryClient();
-  const { get, set } = useListParams({ status: isIncharge ? 'all' : 'Pending', sort: isIncharge ? 'newest' : 'oldest', time: 'all', search: '', page: '1' });
+  const { get, set, highlight: linkTo } = useListParams({ status: isIncharge ? 'all' : 'Pending', sort: isIncharge ? 'newest' : 'oldest', time: 'all', search: '', page: '1' });
   const [decide, setDecide] = useState<RequestLike | null>(null);
   const [editTarget, setEditTarget] = useState<ResourceRequest | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ResourceRequest | null>(null);
   const page = Number(get('page')) || 1;
-  const filters = { status: get('status'), sort: get('sort'), time: get('time'), search: get('search'), page, page_size: 20, queue };
+  const filters = { status: get('status'), sort: get('sort'), time: get('time'), search: get('search'), page, page_size: 20, highlight: linkTo, queue };
 
   const { data, isLoading, isError, refetch, dataUpdatedAt } = useQuery<PaginatedResponse<ResourceRequest>>({
     queryKey: ['requests', filters],
     queryFn: ({ signal }) => resourcesApi.list(filters, signal).then((r) => r.data),
     placeholderData: (prev) => prev,
   });
-  const highlight = useHighlight(data?.results.map((r) => r.resource_id));
+  const highlight = useHighlight(data?.results.map((r) => r.resource_id), 'highlight', data?.page);
   const remove = useMutation({
     mutationFn: (id: number) => resourcesApi.delete(id),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['requests'] }); toast.success('Request deleted'); setDeleteTarget(null); },

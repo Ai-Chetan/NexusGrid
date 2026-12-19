@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Hash, Loader2, Plus, Trash2, UserCog, Wrench, X, Zap } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Modal from '@/components/common/Modal';
-import { apiError, privilegesApi, usersApi } from '@/lib/api';
+import { apiError, layoutApi, privilegesApi, usersApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { LayoutAssignment, LayoutTreeNode, User } from '@/types';
 import { CHILD_TYPE, DEVICE_TYPES, TYPE_LABEL, iconFor, tileSize } from './itemMeta';
@@ -28,6 +28,8 @@ export function AddItemModal({ open, onClose, types, onAdd }: {
       await onAdd(name.trim(), chosen);
       setName('');
       onClose();
+    } catch {
+      /* the caller already showed the server's reason; keep the dialog open to correct it */
     } finally {
       setBusy(false);
     }
@@ -108,13 +110,16 @@ export function PasteModal({ clip, open, onClose, onPaste }: {
   const [prefix, setPrefix] = useState('');
   const [busy, setBusy] = useState(false);
   if (!clip) return null;
-  const named = (n: string) => (prefix.trim() ? `${prefix.trim()} ${n}` : n);
+  // Joined as typed ("LAB2-" + "PC01"): a space would make an invalid host name.
+  const named = (n: string) => `${prefix.trim()}${n}`;
   const submit = async () => {
     setBusy(true);
     try {
       await onPaste(clip.items.map((i) => ({ name: named(i.name).slice(0, 100), item_type: i.item_type, position_x: i.x, position_y: i.y })));
       setPrefix('');
       onClose();
+    } catch {
+      /* reason shown by the caller */
     } finally {
       setBusy(false);
     }
@@ -130,7 +135,7 @@ export function PasteModal({ clip, open, onClose, onPaste }: {
         </ul>
         <div>
           <label className="label" htmlFor="paste-prefix">Name prefix (optional; names must be unique host names for machines)</label>
-          <input id="paste-prefix" className="input" value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="e.g. LAB2" />
+          <input id="paste-prefix" className="input" value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="e.g. LAB2-" />
         </div>
         <div className="flex gap-2">
           <button className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
@@ -258,6 +263,8 @@ export function QuickBuildModal({ open, onClose, levelType, canNest, onBuild }: 
       await onBuild(toTree(nodes, levelType));
       setNodes([]);
       onClose();
+    } catch {
+      /* reason shown by the caller */
     } finally {
       setBusy(false);
     }
@@ -318,6 +325,9 @@ function QuickBulkTop({ type, onAdd }: { type: string; onAdd: (names: string[]) 
 
 // ─── Lab staff (admin, room level) ────────────────────────────────────────────
 
+/** Today as YYYY-MM-DD in local time (date inputs and assignment dates use local days). */
+const todayISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+
 export function LabStaff({ labId, labName, assignments }: { labId: number; labName: string; assignments: LayoutAssignment[] }) {
   const qc = useQueryClient();
   const [assigning, setAssigning] = useState<'incharge' | 'assistant' | null>(null);
@@ -337,7 +347,9 @@ export function LabStaff({ labId, labName, assignments }: { labId: number; labNa
         <span className="text-xs font-medium text-slate-500 flex items-center gap-1.5"><Icon className="w-3.5 h-3.5" />{label}</span>
         {current.map((a) => (
           <span key={a.id} className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 text-xs">
-            {a.username}{a.end_date && <span className="text-slate-400"> · until {a.end_date}</span>}
+            {a.username}
+            {a.start_date && a.start_date > todayISO() && <span className="text-amber-600"> · from {a.start_date}</span>}
+            {a.end_date && <span className="text-slate-400"> · until {a.end_date}</span>}
             <button type="button" aria-label={`Remove ${a.username}`} className="p-0.5 rounded-full hover:bg-red-50 dark:hover:bg-red-900/30 text-slate-400 hover:text-red-500"
               onClick={() => revoke.mutate(a.id)}><X className="w-3 h-3" /></button>
           </span>
@@ -383,8 +395,8 @@ export function AssignModal({ labId, labName, role, onClose, onDone }: {
           </select>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <div><label className="label" htmlFor="assign-start">From (optional)</label><input id="assign-start" type="date" className="input" value={start} onChange={(e) => setStart(e.target.value)} /></div>
-          <div><label className="label" htmlFor="assign-end">Until (optional)</label><input id="assign-end" type="date" className="input" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} /></div>
+          <div><label className="label" htmlFor="assign-start">From (optional)</label><input id="assign-start" type="date" className="input" value={start} min={todayISO()} onChange={(e) => setStart(e.target.value)} /></div>
+          <div><label className="label" htmlFor="assign-end">Until (optional)</label><input id="assign-end" type="date" className="input" value={end} min={start || todayISO()} onChange={(e) => setEnd(e.target.value)} /></div>
         </div>
         <div className="flex gap-2">
           <button type="button" className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
@@ -395,21 +407,41 @@ export function AssignModal({ labId, labName, role, onClose, onDone }: {
   );
 }
 
-export function DeleteConfirm({ count, names, onClose, onConfirm }: { count: number; names: string[]; onClose: () => void; onConfirm: () => void }) {
-  if (!count) return null;
+export function DeleteConfirm({ ids, names, onClose, onConfirm }: { ids: number[]; names: string[]; onClose: () => void; onConfirm: () => void }) {
+  const { data: impact, isLoading, isError } = useQuery({
+    queryKey: ['layout-delete-impact', ids],
+    queryFn: () => layoutApi.deleteImpact(ids),
+    enabled: ids.length > 0,
+  });
+  if (!ids.length) return null;
+  const lost = impact ? ([
+    [impact.labs, 'lab'], [impact.devices, 'machine'], [impact.faults, 'fault report'],
+    [impact.requests, 'resource request'], [impact.assignments, 'staff assignment'], [impact.maintenance_plans, 'maintenance plan'],
+  ] as [number, string][]).filter(([n]) => n > 0) : [];
   return (
-    <Modal open onClose={onClose} title={`Delete ${count} item(s)?`} size="sm">
+    <Modal open onClose={onClose} title={`Delete ${ids.length} item(s)?`} size="sm">
       <div className="space-y-4">
         <p className="text-sm text-slate-600 dark:text-slate-400">
           {names.slice(0, 5).join(', ')}{names.length > 5 ? ` and ${names.length - 5} more` : ''} will be removed when you press Save,
           together with everything inside them and their monitoring history.
         </p>
+        {isLoading ? (
+          <p className="text-xs text-slate-500 flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Checking what this removes…</p>
+        ) : isError ? (
+          <p className="text-xs text-amber-600">Could not check what this removes.</p>
+        ) : impact && !impact.allowed ? (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">{impact.detail ?? 'You cannot delete these items.'}</p>
+        ) : lost.length > 0 ? (
+          <div role="alert" className="text-sm rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-3 text-red-700 dark:text-red-300">
+            This also permanently deletes {lost.map(([n, label]) => `${n} ${label}${n === 1 ? '' : 's'}`).join(', ')}.
+          </div>
+        ) : null}
         <div className="flex gap-2">
           <button className="btn-secondary flex-1" onClick={onClose}>Cancel</button>
-          <button className="btn-danger flex-1" onClick={() => { onConfirm(); onClose(); }}><Trash2 className="w-4 h-4" /> Delete</button>
+          <button className="btn-danger flex-1" disabled={isLoading || (!!impact && !impact.allowed)}
+            onClick={() => { onConfirm(); onClose(); }}><Trash2 className="w-4 h-4" /> Delete</button>
         </div>
       </div>
     </Modal>
   );
 }
-

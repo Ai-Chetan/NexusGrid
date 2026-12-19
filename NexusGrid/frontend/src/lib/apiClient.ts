@@ -34,9 +34,16 @@ apiClient.interceptors.request.use((config) => {
 apiClient.interceptors.response.use(
   (res) => res,
   (err) => {
-    // 401 = session expired (logout); 403 = permission denied (keep session).
-    if (err.response?.status === 401) {
-      window.dispatchEvent(new Event('auth:unauthorized'));
+    // Django REST answers 403 "Authentication credentials were not provided." when the session has
+    // ended, so that counts as signed out too. Any other 403 may mean the role or labs changed:
+    // re-read the account so the menus follow.
+    const status = err.response?.status;
+    const detail = String(err.response?.data?.detail ?? '');
+    const isAuthCall = String(err.config?.url ?? '').includes('/auth/');
+    if (status === 401 || (status === 403 && /credentials were not provided|not authenticated/i.test(detail))) {
+      if (!isAuthCall) window.dispatchEvent(new Event('auth:unauthorized'));
+    } else if (status === 403 && !isAuthCall) {
+      window.dispatchEvent(new Event('auth:forbidden'));
     }
     return Promise.reject(err);
   },
@@ -96,6 +103,11 @@ export const layoutApi = {
   bulkSave: (updates: ({ id: number } & LayoutItemUpdateRequest)[], deletes: number[]) =>
     apiClient.patch('/layout/items/bulk/', { updates, deletes }).then((r) => r.data),
   getBreadcrumb: (id: number) => apiClient.get(`/layout/breadcrumb/${id}/`),
+  /** What deleting these items would take with them, and whether this user may. */
+  deleteImpact: (ids: number[]) => apiClient.get<{
+    devices: number; labs: number; faults: number; requests: number; assignments: number; maintenance_plans: number;
+    allowed: boolean; detail?: string;
+  }>('/layout/items/impact/', { params: { ids: ids.join(',') } }).then((r) => r.data),
   getSystems: (params?: { lab_id?: number }) => list<SimpleSystem>('/layout/systems/', params),
   lookupSystem: (code: string) =>
     apiClient.get<SimpleSystem>('/layout/systems/lookup/', { params: { code } }).then((r) => r.data),
@@ -171,6 +183,9 @@ export const monitoringApi = {
   updateConfig: (data: MonitoringConfigUpdateRequest) => apiClient.patch('/monitoring/config/', data),
   activity: (params: { item_id: number; kind: 'login' | 'app'; page: number; search?: string }) =>
     apiClient.get<PaginatedResponse<MachineActivityRow>>('/monitoring/activity/', { params }).then((r) => r.data),
+  /** The agent installer folder as a zip (Administrators and Lab Assistants). */
+  downloadAgentPackage: () => apiClient.get(`${apiBaseURL.replace(/\/v1$/, '')}/agent/package.zip`, { baseURL: '', responseType: 'blob', timeout: 60_000 })
+    .then((r) => r.data as Blob),
   /** Lets the installer enrol this machine again. */
   resetAgent: (itemId: number) => apiClient.post('/monitoring/agent-reset/', { item_id: itemId }),
 };

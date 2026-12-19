@@ -23,6 +23,7 @@ urlpatterns = [
     path('layout/view/', views.LayoutViewView.as_view(), name='api-layout-view'),
     path('layout/items/', views.LayoutItemsView.as_view(), name='api-layout-items'),
     path('layout/items/bulk/', views.LayoutBulkView.as_view(), name='api-layout-items-bulk'),
+    path('layout/items/impact/', views.LayoutDeleteImpactView.as_view(), name='api-layout-items-impact'),
     path('layout/items/<int:pk>/', views.LayoutItemDetailView.as_view(), name='api-layout-item-detail'),
     path('layout/breadcrumb/<int:pk>/', views.LayoutBreadcrumbView.as_view(), name='api-layout-breadcrumb'),
 

@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { withPdfSafeText } from './pdfReport';
 import type { ReportsDetailData } from '@/types';
 
 // ─── Brand palette ────────────────────────────────────────────────────────────
@@ -92,7 +93,7 @@ interface BuildingNode {
 }
 
 export function generateHierarchicalPdfReport(opts: HierarchicalPdfOptions) {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const doc = withPdfSafeText(new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' }));
   const generatedAt = new Date().toLocaleString('en-IN', {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -380,17 +381,16 @@ export function generateHierarchicalPdfReport(opts: HierarchicalPdfOptions) {
               doc.setFontSize(7);
 
               const faultLine = `#${fault.fault_id} | ${fault.date} | ${fault.type} | Status: ${fault.status} | Opened: ${fault.opened_by} | Closed: ${fault.closed_by}`;
-              const lines = doc.splitTextToSize(faultLine, CONTENT_W - 60);
-              doc.text(lines[0] ?? '', M + 50, y + 6);
-              y += 10;
+              const lines: string[] = doc.splitTextToSize(faultLine, CONTENT_W - 60);
+              lines.forEach((line, n) => { if (n) { ensure(10); setText(SLATE); doc.setFont('helvetica', 'normal'); doc.setFontSize(7); } doc.text(line, M + 50, y + 6); y += 10; });
 
               if (fault.description) {
                 const descLines = doc.splitTextToSize(`"${fault.description}"`, CONTENT_W - 60);
                 setText(SLATE_LIGHT);
                 doc.setFont('helvetica', 'italic');
                 doc.setFontSize(6.5);
-                doc.text(descLines[0] ?? '', M + 50, y + 5);
-                y += 9;
+                // Every line of the description (it used to stop after the first one).
+                for (const line of descLines as string[]) { ensure(9); setText(SLATE_LIGHT); doc.setFont('helvetica', 'italic'); doc.setFontSize(6.5); doc.text(line, M + 50, y + 5); y += 9; }
               }
               y += 3;
             }
@@ -412,17 +412,16 @@ export function generateHierarchicalPdfReport(opts: HierarchicalPdfOptions) {
               doc.setFontSize(7);
 
               const resLine = `#${res.resource_id} | ${res.date} | ${res.name} | Status: ${res.status} | Opened: ${res.opened_by} | Closed: ${res.closed_by}`;
-              const lines = doc.splitTextToSize(resLine, CONTENT_W - 60);
-              doc.text(lines[0] ?? '', M + 50, y + 6);
-              y += 10;
+              const lines: string[] = doc.splitTextToSize(resLine, CONTENT_W - 60);
+              lines.forEach((line, n) => { if (n) { ensure(10); setText(SLATE); doc.setFont('helvetica', 'normal'); doc.setFontSize(7); } doc.text(line, M + 50, y + 6); y += 10; });
 
               if (res.description) {
                 const descLines = doc.splitTextToSize(`"${res.description}"`, CONTENT_W - 60);
                 setText(SLATE_LIGHT);
                 doc.setFont('helvetica', 'italic');
                 doc.setFontSize(6.5);
-                doc.text(descLines[0] ?? '', M + 50, y + 5);
-                y += 9;
+                // Every line of the description (it used to stop after the first one).
+                for (const line of descLines as string[]) { ensure(9); setText(SLATE_LIGHT); doc.setFont('helvetica', 'italic'); doc.setFontSize(6.5); doc.text(line, M + 50, y + 5); y += 9; }
               }
               y += 3;
             }
